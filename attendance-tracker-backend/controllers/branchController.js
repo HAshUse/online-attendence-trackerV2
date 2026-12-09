@@ -3,6 +3,7 @@ import Class from "../models/Class.js";
 import Attendance from "../models/Attendance.js";
 import Teacher from "../models/Teacher.js";
 import { createBranchSheet, getSheetUrl } from "../services/googleSheets.js";
+import { isValidObjectId } from "../utils/validation.js";
 
 
 
@@ -11,14 +12,18 @@ export const createBranch = async (req, res) => {
   try {
     const { name, year } = req.body;
 
-    if (!name) {
+    if (!name || !String(name).trim()) {
       return res.status(400).json({ message: "Branch name is required" });
     }
 
+    const trimmedName = String(name).trim();
+    const trimmedYear = year ? String(year).trim() : "";
+
     const exists = await Branch.findOne({
-      name: name.trim(),
-      year: year ? year.trim() : "",
-      teacher: req.user._id
+      name: trimmedName,
+      year: trimmedYear,
+      teacher: req.user._id,
+      deletedAt: null
     });
 
     if (exists) {
@@ -26,21 +31,21 @@ export const createBranch = async (req, res) => {
     }
 
     const branch = await Branch.create({
-      name: name.trim(),
-      year: year ? year.trim() : "",
+      name: trimmedName,
+      year: trimmedYear,
       teacher: req.user._id
     });
 
     // Auto-create Google Sheet if teacher has connected Google
     try {
       const teacher = await Teacher.findById(req.user._id);
-      if (teacher?.googleAccessToken) {
+      if (teacher?.googleAccessToken || teacher?.googleRefreshToken) {
         const tokens = {
           access_token: teacher.googleAccessToken,
           refresh_token: teacher.googleRefreshToken,
           expiry_date: teacher.googleTokenExpiry,
         };
-        const sheetId = await createBranchSheet(tokens, name);
+        const sheetId = await createBranchSheet(tokens, trimmedName);
         branch.sheetId = sheetId;
         await branch.save();
       }
@@ -78,19 +83,23 @@ export const getMyBranches = async (req, res) => {
       }));
 
       await Branch.insertMany(branchesToCreate);
-      branches = await Branch.find({ teacher: req.user._id }).sort({ createdAt: 1 });
+      branches = await Branch.find({ teacher: req.user._id, deletedAt: null }).sort({ createdAt: 1 });
     }
 
-    const branchesWithStats = await Promise.all(
-      branches.map(async (b) => {
-        const classCount = await Class.countDocuments({ branch: b._id });
-        return {
-          ...b.toObject(),
-          classCount,
-          sheetUrl: b.sheetId ? getSheetUrl(b.sheetId) : null,
-        };
-      })
-    );
+    const branchIds = branches.map((b) => b._id);
+    const classCounts = branchIds.length > 0
+      ? await Class.aggregate([
+          { $match: { branch: { $in: branchIds } } },
+          { $group: { _id: "$branch", count: { $sum: 1 } } },
+        ])
+      : [];
+    const countMap = new Map(classCounts.map((c) => [c._id.toString(), c.count]));
+
+    const branchesWithStats = branches.map((b) => ({
+      ...b.toObject(),
+      classCount: countMap.get(b._id.toString()) || 0,
+      sheetUrl: b.sheetId ? getSheetUrl(b.sheetId) : null,
+    }));
 
     res.json(branchesWithStats);
   } catch (error) {
@@ -103,8 +112,12 @@ export const deleteBranch = async (req, res) => {
   try {
     const { id } = req.params;
 
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid branch ID" });
+    }
+
     // 1️⃣ Find branch
-    const branch = await Branch.findById(id);
+    const branch = await Branch.findOne({ _id: id, deletedAt: null });
 
     if (!branch)
       return res.status(404).json({ message: "Branch not found" });
@@ -136,6 +149,10 @@ export const deleteBranch = async (req, res) => {
 
 export const getBranchById = async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid branch ID" });
+    }
+
     const branch = await Branch.findOne({ _id: req.params.id, teacher: req.user._id, deletedAt: null });
 
     if (!branch) return res.status(404).json({ message: "Branch not found" });
@@ -155,11 +172,15 @@ export const updateBranch = async (req, res) => {
     const { id } = req.params;
     const { name, year } = req.body;
 
-    if (!name || !name.trim()) {
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid branch ID" });
+    }
+
+    if (!name || !String(name).trim()) {
       return res.status(400).json({ message: "Branch name is required" });
     }
 
-    const branch = await Branch.findById(id);
+    const branch = await Branch.findOne({ _id: id, deletedAt: null });
 
     if (!branch) {
       return res.status(404).json({ message: "Branch not found" });
@@ -177,7 +198,8 @@ export const updateBranch = async (req, res) => {
       _id: { $ne: id },
       name: trimmedName,
       year: trimmedYear,
-      teacher: req.user._id
+      teacher: req.user._id,
+      deletedAt: null
     });
 
     if (existing) {

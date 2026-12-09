@@ -4,6 +4,7 @@ import Teacher from "../models/Teacher.js";
 import { cleanAttendanceWithLLM } from "../services/llmAttendanceCleaner.js";
 import { sendStakeholderExcelEmail } from "../services/mailer.js";
 import { handleGoogleApiError } from "./attendanceController.js";
+import { isValidObjectId, isValidEmail, sanitizeSpreadsheetCell } from "../utils/validation.js";
 import XLSX from "xlsx";
 
 /**
@@ -13,6 +14,10 @@ export const aiPreviewCleanedAttendance = async (req, res) => {
   try {
     const { classId } = req.params;
     const { requirements = "", selectedColumns = [] } = req.body;
+
+    if (!isValidObjectId(classId)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
 
     const classDoc = await Class.findOne({ _id: classId, teacher: req.user._id });
     if (!classDoc) {
@@ -60,6 +65,10 @@ export const aiCleanAndDispatchAttendance = async (req, res) => {
       subject = "",
     } = req.body;
 
+    if (!isValidObjectId(classId)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
+
     const classDoc = await Class.findOne({ _id: classId, teacher: req.user._id });
     if (!classDoc) {
       return res.status(404).json({ message: "Class not found or unauthorized" });
@@ -101,7 +110,8 @@ export const aiCleanAndDispatchAttendance = async (req, res) => {
       const row = {};
       activeCols.forEach((colKey) => {
         const header = colLabels[colKey] || colKey;
-        row[header] = r[colKey] !== undefined ? r[colKey] : (colKey === "sNo" ? i + 1 : "-");
+        const val = r[colKey] !== undefined ? r[colKey] : (colKey === "sNo" ? i + 1 : "-");
+        row[header] = sanitizeSpreadsheetCell(val);
       });
       return row;
     });
@@ -121,12 +131,20 @@ export const aiCleanAndDispatchAttendance = async (req, res) => {
     }
 
     if (dispatchTarget === "email") {
-      if (!stakeholderEmails || !stakeholderEmails.trim()) {
-        return res.status(400).json({ message: "Please provide at least one stakeholder recipient email." });
+      const emailList = (
+        Array.isArray(stakeholderEmails)
+          ? stakeholderEmails
+          : String(stakeholderEmails || "").split(",")
+      )
+        .map((e) => String(e || "").trim())
+        .filter(Boolean);
+
+      if (emailList.length === 0 || !emailList.every((addr) => isValidEmail(addr))) {
+        return res.status(400).json({ message: "Please provide valid stakeholder recipient email address(es)." });
       }
 
       await sendStakeholderExcelEmail(
-        stakeholderEmails,
+        emailList,
         subject || `📊 Cleaned Attendance Report — ${classDoc.className}`,
         cleaned.summary,
         excelBuffer,
@@ -144,7 +162,7 @@ export const aiCleanAndDispatchAttendance = async (req, res) => {
 
     if (dispatchTarget === "google_sheet") {
       const teacher = await Teacher.findById(req.user._id);
-      if (!teacher?.googleAccessToken) {
+      if (!teacher || (!teacher.googleAccessToken && !teacher.googleRefreshToken)) {
         return res.status(400).json({
           message: "Google account not connected. Please connect your Google account in Settings to export to Google Sheets.",
         });
@@ -159,7 +177,11 @@ export const aiCleanAndDispatchAttendance = async (req, res) => {
 
       const headerRow = activeCols.map((c) => colLabels[c] || c);
       const dataRows = cleaned.records.map((r, i) =>
-        activeCols.map((colKey) => (r[colKey] !== undefined ? String(r[colKey]) : (colKey === "sNo" ? String(i + 1) : "-")))
+        activeCols.map((colKey) =>
+          sanitizeSpreadsheetCell(
+            r[colKey] !== undefined ? String(r[colKey]) : (colKey === "sNo" ? String(i + 1) : "-")
+          )
+        )
       );
 
       const createRes = await sheets.spreadsheets.create({

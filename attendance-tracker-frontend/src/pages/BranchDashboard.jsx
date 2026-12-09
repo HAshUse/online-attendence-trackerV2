@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
+import { extractApiErrorMessage } from "../utils/dateTimeHelpers";
 import {
   ChevronRight,
-  ArrowLeft,
   TrendingUp,
   Building2,
   BookOpen,
@@ -10,10 +10,9 @@ import {
   Zap,
   Flame,
   Calendar,
-  Layers,
-  Sparkles,
-  GraduationCap,
   BarChart3,
+  AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 import API from "../services/api";
 import {
@@ -29,7 +28,6 @@ import {
   CartesianGrid,
   BarChart,
   Bar,
-  LabelList,
 } from "recharts";
 
 const COLORS = ["#6366f1", "#22c55e", "#f97316", "#ef4444", "#14b8a6", "#eab308", "#8b5cf6", "#ec4899"];
@@ -115,6 +113,7 @@ function BranchDashboard() {
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [activeTab, setActiveTab] = useState("overview"); // "overview" | "monthly" | "students" | "branches"
   
   // Student filter controls
@@ -124,9 +123,10 @@ function BranchDashboard() {
   const [selectedMonthFilter, setSelectedMonthFilter] = useState("");
 
   /* ================= FETCH ANALYTICS ================= */
-  const fetchAnalytics = async (monthQuery = "") => {
+  const fetchAnalytics = useCallback(async (monthQuery = "") => {
     try {
       setLoading(true);
+      setLoadError("");
       const url = `/branches/${branchId}/analytics${monthQuery ? `?month=${monthQuery}` : ""}`;
       const res = await API.get(url);
 
@@ -145,15 +145,15 @@ function BranchDashboard() {
         branchComparison: res.data.branchComparison || [],
       });
     } catch (err) {
-      console.error(err);
+      setLoadError(extractApiErrorMessage(err, "Failed to load branch analytics."));
     } finally {
       setLoading(false);
     }
-  };
+  }, [branchId]);
 
   useEffect(() => {
     if (branchId) fetchAnalytics(selectedMonthFilter);
-  }, [branchId, selectedMonthFilter]);
+  }, [branchId, selectedMonthFilter, fetchAnalytics]);
 
   if (loading && !data) {
     return (
@@ -161,6 +161,33 @@ function BranchDashboard() {
         <div className="flex flex-col items-center justify-center min-h-[50vh] gap-3.5 text-[var(--subtext)]">
           <div className="w-9 h-9 border-3 border-[var(--border)] border-t-[var(--primary)] rounded-full animate-spin"></div>
           <p>Loading analytics data...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError && !data) {
+    return (
+      <div className="p-5 sm:p-8 bg-[var(--bg)] min-h-screen text-[var(--text)] transition-colors duration-200 flex items-center justify-center">
+        <div
+          role="alert"
+          className="rounded-3xl border border-rose-500/25 bg-[var(--card)] p-8 text-center max-w-md w-full"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-400 flex items-center justify-center mx-auto mb-3">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <h2 className="text-base font-bold text-[var(--text)] mb-1">
+            Could not load analytics
+          </h2>
+          <p className="text-xs sm:text-sm text-[var(--subtext)] mb-5">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => fetchAnalytics(selectedMonthFilter)}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs sm:text-sm font-semibold cursor-pointer"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>Retry</span>
+          </button>
         </div>
       </div>
     );
@@ -298,8 +325,15 @@ function BranchDashboard() {
       </div>
 
       {/* NAVIGATION TABS */}
-      <div className="flex items-center gap-2 mb-6 border-b border-[var(--border)] pb-2 overflow-x-auto">
+      <div
+        role="tablist"
+        aria-label="Branch analytics sections"
+        className="flex items-center gap-2 mb-6 border-b border-[var(--border)] pb-2 overflow-x-auto"
+      >
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "overview"}
           className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border-0 ${
             activeTab === "overview"
               ? "bg-[var(--primary)] text-white shadow-md shadow-indigo-500/25"
@@ -311,6 +345,9 @@ function BranchDashboard() {
         </button>
 
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "monthly"}
           className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border-0 ${
             activeTab === "monthly"
               ? "bg-[var(--primary)] text-white shadow-md shadow-indigo-500/25"
@@ -322,6 +359,9 @@ function BranchDashboard() {
         </button>
 
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "students"}
           className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border-0 ${
             activeTab === "students"
               ? "bg-[var(--primary)] text-white shadow-md shadow-indigo-500/25"
@@ -333,6 +373,9 @@ function BranchDashboard() {
         </button>
 
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "branches"}
           className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border-0 ${
             activeTab === "branches"
               ? "bg-[var(--primary)] text-white shadow-md shadow-indigo-500/25"
@@ -384,13 +427,13 @@ function BranchDashboard() {
                           <stop offset="95%" stopColor="#6366f1" stopOpacity={0.0} />
                         </linearGradient>
                       </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
                       <XAxis
                         dataKey="date"
                         stroke="var(--subtext)"
                         fontSize={11}
                         tickLine={false}
-                        axisLine={{ stroke: "rgba(255,255,255,0.1)" }}
+                        axisLine={{ stroke: "var(--border)" }}
                       />
                       <YAxis
                         stroke="var(--subtext)"
@@ -404,12 +447,12 @@ function BranchDashboard() {
                         type="monotone"
                         dataKey="joins"
                         name="Attendances"
-                        stroke="#818cf8"
+                        stroke="var(--primary)"
                         strokeWidth={3}
                         fillOpacity={1}
                         fill="url(#attendanceGradient)"
-                        dot={{ fill: "#0f172a", stroke: "#818cf8", strokeWidth: 2, r: 4 }}
-                        activeDot={{ fill: "#6366f1", stroke: "#ffffff", strokeWidth: 2, r: 6 }}
+                        dot={{ fill: "var(--card)", stroke: "var(--primary)", strokeWidth: 2, r: 4 }}
+                        activeDot={{ fill: "var(--primary)", stroke: "var(--card)", strokeWidth: 2, r: 6 }}
                       />
                     </AreaChart>
                   </ResponsiveContainer>
@@ -649,13 +692,13 @@ function BranchDashboard() {
                     data={data.monthlyStats}
                     margin={{ top: 20, right: 15, left: -20, bottom: 5 }}
                   >
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
                     <XAxis
                       dataKey="monthLabel"
                       stroke="var(--subtext)"
                       fontSize={11}
                       tickLine={false}
-                      axisLine={{ stroke: "rgba(255,255,255,0.1)" }}
+                      axisLine={{ stroke: "var(--border)" }}
                     />
                     <YAxis
                       stroke="var(--subtext)"
@@ -741,6 +784,7 @@ function BranchDashboard() {
             <div className="flex-1 w-full sm:w-auto min-w-[220px]">
               <input
                 type="text"
+                aria-label="Search student name, email, or college"
                 placeholder="🔍 Search student name, email, or college..."
                 value={studentSearch}
                 onChange={(e) => setStudentSearch(e.target.value)}
@@ -751,6 +795,7 @@ function BranchDashboard() {
             <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
               {/* College Filter */}
               <select
+                aria-label="Filter by college"
                 value={selectedCollegeFilter}
                 onChange={(e) => setSelectedCollegeFilter(e.target.value)}
                 className="py-2 px-3 border border-[var(--border)] rounded-xl text-xs bg-[var(--bg)] text-[var(--text)] outline-none cursor-pointer"
@@ -765,6 +810,7 @@ function BranchDashboard() {
 
               {/* Tier Filter */}
               <select
+                aria-label="Filter by attendance tier"
                 value={selectedTierFilter}
                 onChange={(e) => setSelectedTierFilter(e.target.value)}
                 className="py-2 px-3 border border-[var(--border)] rounded-xl text-xs bg-[var(--bg)] text-[var(--text)] outline-none cursor-pointer"
@@ -777,6 +823,7 @@ function BranchDashboard() {
 
               {/* Month Filter */}
               <select
+                aria-label="Filter by month"
                 value={selectedMonthFilter}
                 onChange={(e) => setSelectedMonthFilter(e.target.value)}
                 className="py-2 px-3 border border-[var(--border)] rounded-xl text-xs bg-[var(--bg)] text-[var(--text)] outline-none cursor-pointer"

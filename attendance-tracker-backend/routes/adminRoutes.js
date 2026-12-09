@@ -1,5 +1,6 @@
 import express from "express";
 import adminProtect from "../middleware/adminMiddleware.js";
+import { authRateLimiter } from "../middleware/rateLimitMiddleware.js";
 import {
   adminLogin,
   getAdminOverview,
@@ -13,7 +14,7 @@ import {
 
 const router = express.Router();
 
-router.post("/login", adminLogin);
+router.post("/login", authRateLimiter, adminLogin);
 router.get("/overview", adminProtect, getAdminOverview);
 router.get("/branches/:branchId/analytics", adminProtect, getAdminBranchAnalytics);
 router.get("/classes/:classId", adminProtect, getAdminClassAttendance);

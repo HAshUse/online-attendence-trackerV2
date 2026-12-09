@@ -1,5 +1,9 @@
 import { google } from "googleapis";
 import { createOAuth2Client } from "../config/googleOAuth.js";
+import { sanitizeSpreadsheetCell } from "../utils/validation.js";
+import { getISTDateKey } from "../controllers/classController.js";
+
+const escapeSheetTabName = (name = "") => String(name).replace(/'/g, "''");
 
 /**
  * Create a new Google Sheet for a branch attendance register.
@@ -51,14 +55,16 @@ export const createBranchSheet = async (tokens, branchName) => {
 
 // Serialize sheet read-modify-write calls per spreadsheetId to prevent concurrent /join overwrites
 const sheetWriteQueues = new Map();
-const enqueueSheetWrite = (spreadsheetId, task) => {
+export const enqueueSheetWrite = (spreadsheetId, task) => {
   const prev = sheetWriteQueues.get(spreadsheetId) || Promise.resolve();
   const next = prev.catch(() => {}).then(task);
-  const cleanup = next.finally(() => {
-    if (sheetWriteQueues.get(spreadsheetId) === cleanup) {
-      sheetWriteQueues.delete(spreadsheetId);
-    }
-  });
+  const cleanup = next
+    .catch(() => {})
+    .finally(() => {
+      if (sheetWriteQueues.get(spreadsheetId) === cleanup) {
+        sheetWriteQueues.delete(spreadsheetId);
+      }
+    });
   sheetWriteQueues.set(spreadsheetId, cleanup);
   return next;
 };
@@ -98,7 +104,7 @@ export const markStudentPresent = (
   }
 
   // 2. Read full sheet
-  const safeTabRange = `'${tabName}'!A:ZZ`;
+  const safeTabRange = `'${escapeSheetTabName(tabName)}'!A:ZZ`;
   const sheetRes = await sheets.spreadsheets.values.get({
     spreadsheetId,
     range: safeTabRange,
@@ -229,10 +235,10 @@ export const markStudentPresent = (
     if (snoColIndex !== -1) {
       newRow[snoColIndex] = rows.length; // S.No
     }
-    if (nameColIndex !== -1) newRow[nameColIndex] = student.fullName || "";
-    if (emailColIndex !== -1) newRow[emailColIndex] = student.email || "";
-    if (groupColIndex !== -1) newRow[groupColIndex] = student.group || "";
-    if (collegeColIndex !== -1) newRow[collegeColIndex] = student.college || "";
+    if (nameColIndex !== -1) newRow[nameColIndex] = sanitizeSpreadsheetCell(student.fullName || "");
+    if (emailColIndex !== -1) newRow[emailColIndex] = sanitizeSpreadsheetCell(student.email || "");
+    if (groupColIndex !== -1) newRow[groupColIndex] = sanitizeSpreadsheetCell(student.group || "");
+    if (collegeColIndex !== -1) newRow[collegeColIndex] = sanitizeSpreadsheetCell(student.college || "");
 
     newRow[dateColIndex] = "P";
     newRow[timeColIndex] = joinTime;
@@ -249,11 +255,11 @@ export const markStudentPresent = (
       row[snoColIndex] = studentRowIndex;
     }
     if (nameColIndex !== -1 && (!row[nameColIndex] || row[nameColIndex] === student.email)) {
-      row[nameColIndex] = student.fullName || "";
+      row[nameColIndex] = sanitizeSpreadsheetCell(student.fullName || "");
     }
-    if (emailColIndex !== -1 && !row[emailColIndex]) row[emailColIndex] = student.email || "";
-    if (groupColIndex !== -1 && !row[groupColIndex]) row[groupColIndex] = student.group || "";
-    if (collegeColIndex !== -1 && !row[collegeColIndex]) row[collegeColIndex] = student.college || "";
+    if (emailColIndex !== -1 && !row[emailColIndex]) row[emailColIndex] = sanitizeSpreadsheetCell(student.email || "");
+    if (groupColIndex !== -1 && !row[groupColIndex]) row[groupColIndex] = sanitizeSpreadsheetCell(student.group || "");
+    if (collegeColIndex !== -1 && !row[collegeColIndex]) row[collegeColIndex] = sanitizeSpreadsheetCell(student.college || "");
 
     row[dateColIndex] = "P";
     // Only write time if not already set (preserve the original join time)
@@ -271,7 +277,7 @@ export const markStudentPresent = (
   });
 
   // 8. Write entire sheet back
-  const updateRange = `'${tabName}'!A1`;
+  const updateRange = `'${escapeSheetTabName(tabName)}'!A1`;
   await sheets.spreadsheets.values.update({
     spreadsheetId,
     range: updateRange,
@@ -333,23 +339,23 @@ export const exportClassAttendanceToSheet = async (
   attendanceRecords.forEach((record, index) => {
     if (!record.student) return;
     const dateStr = record.createdAt
-      ? new Date(record.createdAt).toLocaleDateString()
-      : new Date().toLocaleDateString();
+      ? new Date(record.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })
+      : new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" });
     const timeStr = record.createdAt
-      ? new Date(record.createdAt).toLocaleTimeString()
+      ? new Date(record.createdAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })
       : "";
     const leftAtStr = record.leftAt
-      ? new Date(record.leftAt).toLocaleTimeString()
+      ? new Date(record.leftAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })
       : "-";
     const durationMins = record.durationMins || 0;
     const exitStatus = record.exitStatus || "unknown";
 
     rows.push([
       index + 1,
-      record.student.fullName || "Unknown",
-      record.student.email || "",
-      record.student.group || "",
-      record.student.college || "",
+      sanitizeSpreadsheetCell(record.student.fullName || "Unknown"),
+      sanitizeSpreadsheetCell(record.student.email || ""),
+      sanitizeSpreadsheetCell(record.student.group || ""),
+      sanitizeSpreadsheetCell(record.student.college || ""),
       dateStr,
       timeStr,
       leftAtStr,
@@ -359,7 +365,7 @@ export const exportClassAttendanceToSheet = async (
     ]);
   });
 
-  const safeRange = `'${tabName}'!A1`;
+  const safeRange = `'${escapeSheetTabName(tabName)}'!A1`;
   await sheets.spreadsheets.values.update({
     spreadsheetId,
     range: safeRange,
@@ -403,12 +409,18 @@ export const exportOverallAttendanceToSheet = async (tokens, branchName, sheetDa
   const spreadsheetId = createRes.data.spreadsheetId;
   const tabName = "Attendance Register";
 
-  const safeRange = `'${tabName}'!A1`;
+  const safeSheetData = Array.isArray(sheetData)
+    ? sheetData.map((row) =>
+        Array.isArray(row) ? row.map((cell) => sanitizeSpreadsheetCell(cell)) : row
+      )
+    : [];
+
+  const safeRange = `'${escapeSheetTabName(tabName)}'!A1`;
   await sheets.spreadsheets.values.update({
     spreadsheetId,
     range: safeRange,
     valueInputOption: "USER_ENTERED",
-    resource: { values: sheetData },
+    resource: { values: safeSheetData },
   });
 
   // Apply styling & conditional formatting (Green for P, Red for A, Header styling)
@@ -602,9 +614,10 @@ export const syncBranchRecordingsSheet = async (tokens, spreadsheetId, classes =
     const classCode = String(c.classCode || "").trim();
     const meetLink = String(c.meetLink || "").trim();
     const recordingUrl = String(c.recordingUrl || "").trim();
-    const classDate = c.classDate || (c.createdAt ? new Date(c.createdAt).toLocaleDateString("en-IN") : "-");
-    const className = c.className || "Class";
-    const subject = c.subject || "-";
+    const classDate = c.classDate || (c.createdAt ? getISTDateKey(c.createdAt) : "-");
+    const className = sanitizeSpreadsheetCell(c.className || "Class");
+    const subject = sanitizeSpreadsheetCell(c.subject || "-");
+    const safeClassCode = sanitizeSpreadsheetCell(classCode);
     const status = recordingUrl ? "Recorded" : (c.autoRecord ? "Pending / Processing" : "Not Recorded");
     const lastSynced = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
 
@@ -621,7 +634,7 @@ export const syncBranchRecordingsSheet = async (tokens, spreadsheetId, classes =
       rows[rowIndex][1] = classDate;
       rows[rowIndex][2] = className;
       rows[rowIndex][3] = subject;
-      rows[rowIndex][4] = classCode;
+      rows[rowIndex][4] = safeClassCode;
       rows[rowIndex][5] = meetLink;
       if (recordingUrl) {
         rows[rowIndex][6] = recordingUrl;
@@ -636,7 +649,7 @@ export const syncBranchRecordingsSheet = async (tokens, spreadsheetId, classes =
         classDate,
         className,
         subject,
-        classCode,
+        safeClassCode,
         meetLink,
         recordingUrl || "-",
         status,

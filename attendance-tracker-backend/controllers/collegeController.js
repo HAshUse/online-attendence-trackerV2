@@ -1,4 +1,5 @@
 import College from "../models/College.js";
+import { isValidObjectId } from "../utils/validation.js";
 
 const DEFAULT_COLLEGES = [
   { name: "City College", code: "CC" },
@@ -41,24 +42,26 @@ export const getColleges = async (req, res) => {
 // @access  Protected
 export const createCollege = async (req, res) => {
   try {
-    const { name, code } = req.body;
+    const { name, code } = req.body || {};
 
-    if (!name || !name.trim()) {
+    if (typeof name !== "string" || !name.trim()) {
       return res.status(400).json({ message: "College name is required" });
     }
 
     const trimmedName = name.trim();
+    const normalizedCode = typeof code === "string" ? code.trim().toUpperCase() : "";
+    const escapedName = trimmedName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
     // Check if college already exists (case-insensitive)
     const existing = await College.findOne({
-      name: { $regex: new RegExp(`^${trimmedName}$`, "i") }
+      name: { $regex: new RegExp(`^${escapedName}$`, "i") }
     });
 
     if (existing) {
       if (!existing.isActive) {
         // Reactivate if was previously deleted
         existing.isActive = true;
-        if (code) existing.code = code.trim().toUpperCase();
+        if (normalizedCode) existing.code = normalizedCode;
         await existing.save();
         return res.status(200).json({ message: "College reactivated successfully", college: existing });
       }
@@ -67,8 +70,8 @@ export const createCollege = async (req, res) => {
 
     const newCollege = await College.create({
       name: trimmedName,
-      code: code ? code.trim().toUpperCase() : "",
-      createdBy: req.teacher ? req.teacher._id : undefined
+      code: normalizedCode,
+      createdBy: req.user ? req.user._id : undefined
     });
 
     res.status(201).json({ message: "College added successfully", college: newCollege });
@@ -85,12 +88,25 @@ export const deleteCollege = async (req, res) => {
   try {
     const { id } = req.params;
 
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid college ID" });
+    }
+
     const college = await College.findById(id);
     if (!college) {
       return res.status(404).json({ message: "College not found" });
     }
 
-    await College.findByIdAndDelete(id);
+    if (!college.createdBy) {
+      return res.status(403).json({ message: "Default shared colleges cannot be deleted" });
+    }
+
+    if (!req.user?._id || college.createdBy.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: "Not authorized to delete this college" });
+    }
+
+    college.isActive = false;
+    await college.save();
 
     res.status(200).json({ message: "College deleted successfully", id });
   } catch (error) {

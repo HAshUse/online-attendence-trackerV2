@@ -1,145 +1,22 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import API from "../services/api";
 import { useNavigate, useParams } from "react-router-dom";
 import Toast from "../components/Toast";
-
-// Convert "HH:MM" (24h) to 12-hour object { hour, minute, period }
-const parse24 = (timeStr) => {
-  if (!timeStr) return { hour: "12", minute: "00", period: "PM" };
-  const [hStr, mStr] = timeStr.split(":");
-  let h = parseInt(hStr, 10);
-  const m = String(mStr || "00").padStart(2, "0");
-  const period = h >= 12 ? "PM" : "AM";
-  h = h % 12 || 12;
-  return { hour: String(h).padStart(2, "0"), minute: m, period };
-};
-
-// Convert { hour, minute, period } to "HH:MM" (24h)
-const format24 = (hour, minute, period) => {
-  let h = parseInt(hour, 10) || 12;
-  if (period === "PM" && h < 12) h += 12;
-  if (period === "AM" && h === 12) h = 0;
-  return `${String(h).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-};
-
-// Custom Time Picker Component
-function TimePickerInput({ label, value, onChange }) {
-  const { hour, minute, period } = parse24(value);
-
-  const hoursList = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"];
-  const minutesList = ["00", "05", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55"];
-
-  const handleHourChange = (newHour) => {
-    onChange(format24(newHour, minute, period));
-  };
-
-  const handleMinuteChange = (newMin) => {
-    onChange(format24(hour, newMin, period));
-  };
-
-  const handlePeriodChange = (newPeriod) => {
-    onChange(format24(hour, minute, newPeriod));
-  };
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text)]">
-        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="12" cy="12" r="10"/>
-          <polyline points="12 6 12 12 16 14"/>
-        </svg>
-        {label}
-      </span>
-      <div className="flex items-center gap-1 bg-[var(--bg)] border-[1.5px] border-[var(--border)] rounded-lg p-1 transition-all focus-within:border-[var(--border-focus)] focus-within:bg-[var(--card)] focus-within:ring-2 focus-within:ring-[var(--primary-light)]">
-        {/* Hour */}
-        <select
-          className="flex-1 bg-transparent border-0 outline-none text-sm font-bold text-[var(--text)] py-1.5 px-0.5 text-center cursor-pointer rounded hover:bg-[var(--bg-secondary)] focus:bg-[var(--bg-secondary)]"
-          value={hour}
-          onChange={(e) => handleHourChange(e.target.value)}
-        >
-          {hoursList.map((h) => (
-            <option key={h} value={h} className="bg-[var(--card)] text-[var(--text)]">{h}</option>
-          ))}
-        </select>
-
-        <span className="text-sm font-extrabold text-[var(--subtext)] select-none">:</span>
-
-        {/* Minute */}
-        <select
-          className="flex-1 bg-transparent border-0 outline-none text-sm font-bold text-[var(--text)] py-1.5 px-0.5 text-center cursor-pointer rounded hover:bg-[var(--bg-secondary)] focus:bg-[var(--bg-secondary)]"
-          value={minute}
-          onChange={(e) => handleMinuteChange(e.target.value)}
-        >
-          {minutesList.map((m) => (
-            <option key={m} value={m} className="bg-[var(--card)] text-[var(--text)]">{m}</option>
-          ))}
-        </select>
-
-        {/* AM / PM Pills */}
-        <div className="inline-flex bg-[var(--bg-secondary)] rounded-md p-0.5 gap-0.5">
-          <button
-            type="button"
-            className={`border-0 text-[11px] font-bold py-1 px-1.5 rounded cursor-pointer transition-all leading-none ${
-              period === "AM"
-                ? "bg-[var(--primary)] text-white shadow-[0_1px_4px_rgba(99,102,241,0.4)]"
-                : "bg-transparent text-[var(--subtext)]"
-            }`}
-            onClick={() => handlePeriodChange("AM")}
-          >
-            AM
-          </button>
-          <button
-            type="button"
-            className={`border-0 text-[11px] font-bold py-1 px-1.5 rounded cursor-pointer transition-all leading-none ${
-              period === "PM"
-                ? "bg-[var(--primary)] text-white shadow-[0_1px_4px_rgba(99,102,241,0.4)]"
-                : "bg-transparent text-[var(--subtext)]"
-            }`}
-            onClick={() => handlePeriodChange("PM")}
-          >
-            PM
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
+import TimePickerInput from "../components/TimePickerInput";
+import {
+  getInitialTimes,
+  getISTDateKey,
+  formatDateDisplay,
+  applyDurationToTime,
+  calcDurationMins,
+  isSafeHttpUrl,
+  extractApiErrorMessage,
+} from "../utils/dateTimeHelpers";
 
 function CreateClass() {
   const navigate = useNavigate();
   const { branchId } = useParams();
   const [loading, setLoading] = useState(false);
-
-  // Helper to format local date & time in IST (5-minute rounded)
-  const getInitialTimes = () => {
-    const now = new Date();
-    const utc = now.getTime() + now.getTimezoneOffset() * 60000;
-    const ist = new Date(utc + 330 * 60000);
-
-    let mins = Math.ceil(ist.getMinutes() / 5) * 5;
-    if (mins >= 60) {
-      ist.setHours(ist.getHours() + 1);
-      mins = 0;
-    }
-    ist.setMinutes(mins, 0, 0);
-
-    const y = ist.getFullYear();
-    const m = String(ist.getMonth() + 1).padStart(2, "0");
-    const d = String(ist.getDate()).padStart(2, "0");
-    const todayStr = `${y}-${m}-${d}`;
-
-    const startH = String(ist.getHours()).padStart(2, "0");
-    const startM = String(ist.getMinutes()).padStart(2, "0");
-    const startTimeStr = `${startH}:${startM}`;
-
-    // Default 60 mins duration
-    const later = new Date(ist.getTime() + 60 * 60 * 1000);
-    const endH = String(later.getHours()).padStart(2, "0");
-    const endM = String(later.getMinutes()).padStart(2, "0");
-    const endTimeStr = `${endH}:${endM}`;
-
-    return { todayStr, startTimeStr, endTimeStr };
-  };
 
   const initial = getInitialTimes();
 
@@ -149,6 +26,13 @@ function CreateClass() {
   const [guestInput, setGuestInput] = useState("");
   const [guestRole, setGuestRole] = useState("GUEST");
   const [toast, setToast] = useState(null);
+  const redirectTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
 
   const showToast = (message, type = "info", title = "") => {
     setToast({ message, type, title, id: Date.now() });
@@ -190,67 +74,27 @@ function CreateClass() {
     if (type === "tomorrow") {
       d.setDate(d.getDate() + 1);
     }
-    const dateStr = d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    const dateStr = getISTDateKey(d);
     setForm((prev) => ({ ...prev, classDate: dateStr }));
   };
 
+  const currentDurationMins = calcDurationMins(form.startTime, form.endTime);
+
   const applyDuration = (mins) => {
-    if (!form.startTime) return;
-    const [hStr, mStr] = form.startTime.split(":");
-    const h = parseInt(hStr || "0", 10);
-    const m = parseInt(mStr || "0", 10);
-
-    let totalMins = h * 60 + m + mins;
-    let endH = Math.floor(totalMins / 60) % 24;
-    let endM = totalMins % 60;
-
-    // Align to 5-minute interval for select option compatibility
-    endM = Math.round(endM / 5) * 5;
-    if (endM >= 60) {
-      endM = 0;
-      endH = (endH + 1) % 24;
+    const endTimeStr = applyDurationToTime(form.startTime, mins);
+    if (endTimeStr) {
+      setForm((prev) => ({ ...prev, endTime: endTimeStr }));
     }
-
-    const endTimeStr = `${String(endH).padStart(2, "0")}:${String(endM).padStart(2, "0")}`;
-    setForm((prev) => ({ ...prev, endTime: endTimeStr }));
   };
 
   const handleStartTimeChange = (newStartTime) => {
     const duration = currentDurationMins || 60;
-    const [hStr, mStr] = newStartTime.split(":");
-    const h = parseInt(hStr || "0", 10);
-    const m = parseInt(mStr || "0", 10);
-
-    let totalMins = h * 60 + m + duration;
-    let endH = Math.floor(totalMins / 60) % 24;
-    let endM = totalMins % 60;
-
-    endM = Math.round(endM / 5) * 5;
-    if (endM >= 60) {
-      endM = 0;
-      endH = (endH + 1) % 24;
-    }
-
-    const endTimeStr = `${String(endH).padStart(2, "0")}:${String(endM).padStart(2, "0")}`;
-    setForm((prev) => ({ ...prev, startTime: newStartTime, endTime: endTimeStr }));
-  };
-
-  const currentDurationMins = (() => {
-    if (!form.startTime || !form.endTime) return 0;
-    const [sh, sm] = form.startTime.split(":").map(Number);
-    const [eh, em] = form.endTime.split(":").map(Number);
-    if (isNaN(sh) || isNaN(sm) || isNaN(eh) || isNaN(em)) return 0;
-    let startMins = sh * 60 + sm;
-    let endMins = eh * 60 + em;
-    if (endMins <= startMins) endMins += 24 * 60;
-    return endMins - startMins;
-  })();
-
-  const formatDateDisplay = (dateStr) => {
-    if (!dateStr) return "";
-    const [y, m, d] = dateStr.split("-").map(Number);
-    const dt = new Date(y, m - 1, d);
-    return dt.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+    const endTimeStr = applyDurationToTime(newStartTime, duration);
+    setForm((prev) => ({
+      ...prev,
+      startTime: newStartTime,
+      endTime: endTimeStr || prev.endTime,
+    }));
   };
 
   /* ================= INPUT HANDLER ================= */
@@ -261,9 +105,16 @@ function CreateClass() {
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    if (meetMode === "custom" && !form.meetLink.trim()) {
-      showToast("Please enter your custom meeting link or switch to Auto-generate.", "warning", "Missing Link");
-      return;
+    if (meetMode === "custom") {
+      const trimmedLink = form.meetLink.trim();
+      if (!trimmedLink) {
+        showToast("Please enter your custom meeting link or switch to Auto-generate.", "warning", "Missing Link");
+        return;
+      }
+      if (!isSafeHttpUrl(trimmedLink)) {
+        showToast("Please enter a valid http:// or https:// meeting URL.", "warning", "Invalid Link");
+        return;
+      }
     }
 
     const startDateTime = new Date(`${form.classDate}T${form.startTime}:00+05:30`);
@@ -281,17 +132,22 @@ function CreateClass() {
     setLoading(true);
 
     try {
-      const res = await API.post("/classes/create", {
-        ...form,
-        meetLink: meetMode === "custom" ? form.meetLink.trim() : "",
-        autoRecord: meetMode === "auto" ? autoRecord : false,
-        invitedGuests,
-        branchId,
-      });
+      const res = await API.post(
+        "/classes/create",
+        {
+          ...form,
+          meetLink: meetMode === "custom" ? form.meetLink.trim() : "",
+          autoRecord: meetMode === "auto" ? autoRecord : false,
+          invitedGuests,
+          branchId,
+        },
+        { timeout: 60000 }
+      );
 
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
       if (res.data?.recordingWarning) {
         showToast(res.data.recordingWarning, "warning", "Workspace Pro Required");
-        setTimeout(() => {
+        redirectTimerRef.current = setTimeout(() => {
           navigate(`/dashboard/${branchId}`);
         }, 2800);
       } else if (autoRecord && !res.data?.autoRecord) {
@@ -300,17 +156,17 @@ function CreateClass() {
           "warning",
           "Workspace Pro Required"
         );
-        setTimeout(() => {
+        redirectTimerRef.current = setTimeout(() => {
           navigate(`/dashboard/${branchId}`);
         }, 2800);
       } else {
         showToast("Class scheduled successfully!", "success", "Scheduled");
-        setTimeout(() => {
+        redirectTimerRef.current = setTimeout(() => {
           navigate(`/dashboard/${branchId}`);
         }, 900);
       }
     } catch (err) {
-      showToast(err.response?.data?.message || err.message || "Failed to create class. Please try again.", "error");
+      showToast(extractApiErrorMessage(err, "Failed to create class. Please try again."), "error");
     } finally {
       setLoading(false);
     }
@@ -329,8 +185,11 @@ function CreateClass() {
         <form onSubmit={handleSubmit}>
           {/* Class Name */}
           <div className="mb-4.5 flex flex-col gap-1.5">
-            <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Class Name</label>
+            <label htmlFor="create-className" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">
+              Class Name
+            </label>
             <input
+              id="create-className"
               name="className"
               placeholder="Ex: React Hooks & State Management"
               value={form.className}
@@ -342,8 +201,11 @@ function CreateClass() {
 
           {/* Subject */}
           <div className="mb-4.5 flex flex-col gap-1.5">
-            <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Subject</label>
+            <label htmlFor="create-subject" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">
+              Subject
+            </label>
             <input
+              id="create-subject"
               name="subject"
               placeholder="Ex: Web Development"
               value={form.subject}
@@ -356,7 +218,9 @@ function CreateClass() {
           {/* Date of Class */}
           <div className="mb-4.5 flex flex-col gap-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Date of Class</label>
+              <label htmlFor="create-classDate" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">
+                Date of Class
+              </label>
               <div className="flex gap-1.5">
                 <button
                   type="button"
@@ -376,6 +240,7 @@ function CreateClass() {
             </div>
             <div className="relative flex flex-col gap-1">
               <input
+                id="create-classDate"
                 type="date"
                 name="classDate"
                 className="w-full py-2.5 px-3.5 border-[1.5px] border-[var(--border)] rounded-lg text-[13.5px] font-semibold bg-[var(--bg)] text-[var(--text)] outline-none cursor-pointer transition-all duration-200 focus:border-[var(--border-focus)] focus:bg-[var(--card)] focus:ring-2 focus:ring-[var(--primary-light)]"
@@ -488,8 +353,15 @@ function CreateClass() {
                       form.accessType === "open" ? "!border-[var(--primary)] !bg-[var(--primary-light)] ring-1 ring-[var(--primary)]" : ""
                     }`}
                     onClick={() => setForm({ ...form, accessType: "open" })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setForm({ ...form, accessType: "open" });
+                      }
+                    }}
                     role="button"
                     tabIndex={0}
+                    aria-pressed={form.accessType === "open"}
                   >
                     <div className="flex items-center gap-2">
                       <span className="text-base shrink-0">🌐</span>
@@ -506,8 +378,15 @@ function CreateClass() {
                       form.accessType === "restricted" ? "!border-[var(--primary)] !bg-[var(--primary-light)] ring-1 ring-[var(--primary)]" : ""
                     }`}
                     onClick={() => setForm({ ...form, accessType: "restricted" })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setForm({ ...form, accessType: "restricted" });
+                      }
+                    }}
                     role="button"
                     tabIndex={0}
+                    aria-pressed={form.accessType === "restricted"}
                   >
                     <div className="flex items-center gap-2">
                       <span className="text-base shrink-0">🔒</span>
@@ -529,12 +408,12 @@ function CreateClass() {
             /* CUSTOM MEET LINK MODE: Paste link input */
             <div className="mb-4.5 flex flex-col gap-1.5 animate-[fadeIn_0.2s_ease-out]">
               <div className="flex items-center justify-between">
-                <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">
+                <label htmlFor="create-meetLink" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">
                   Paste Meeting Link <span className="text-red-500">*</span>
                 </label>
-                {form.meetLink && (
+                {isSafeHttpUrl(form.meetLink) && (
                   <a
-                    href={form.meetLink}
+                    href={form.meetLink.trim()}
                     target="_blank"
                     rel="noreferrer"
                     className="text-[11.5px] font-semibold text-[var(--primary)] hover:underline opacity-90 transition-opacity"
@@ -544,6 +423,7 @@ function CreateClass() {
                 )}
               </div>
               <input
+                id="create-meetLink"
                 name="meetLink"
                 placeholder="https://meet.google.com/xyz-abc-def or Zoom / Teams link"
                 value={form.meetLink}
@@ -621,7 +501,9 @@ function CreateClass() {
 
             <div className="flex items-center gap-2">
               <input
+                id="create-guestEmail"
                 type="email"
+                aria-label="Guest email address"
                 placeholder="guest@example.com"
                 value={guestInput}
                 onChange={(e) => setGuestInput(e.target.value)}
@@ -635,6 +517,7 @@ function CreateClass() {
               />
 
               <select
+                aria-label="Guest role"
                 value={guestRole}
                 onChange={(e) => setGuestRole(e.target.value)}
                 className="py-2 px-2.5 border-[1.5px] border-[var(--border)] rounded-lg text-[12px] font-semibold bg-[var(--bg)] text-[var(--text)] outline-none cursor-pointer focus:border-[var(--border-focus)]"
@@ -672,6 +555,7 @@ function CreateClass() {
                     </span>
                     <button
                       type="button"
+                      aria-label={`Remove ${g.email}`}
                       onClick={() => handleRemoveGuest(g.email)}
                       className="ml-0.5 text-[var(--subtext)] hover:text-red-400 font-bold transition-colors cursor-pointer"
                       title="Remove guest"

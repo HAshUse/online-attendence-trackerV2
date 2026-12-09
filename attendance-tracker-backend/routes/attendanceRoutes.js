@@ -20,10 +20,11 @@ import {
   aiCleanAndDispatchAttendance,
 } from "../controllers/aiReportController.js";
 import protect from "../middleware/authMiddleware.js";
+import { publicAttendanceLimiter } from "../middleware/rateLimitMiddleware.js";
 
 const router = express.Router();
 
-router.post("/mark", markAttendance);
+router.post("/mark", publicAttendanceLimiter, markAttendance);
 router.get("/class/:classId", protect, getClassAttendance);
 router.get("/sync-meet/:classId", protect, syncClassMeetTelemetry);
 router.post("/ai-preview/:classId", protect, aiPreviewCleanedAttendance);

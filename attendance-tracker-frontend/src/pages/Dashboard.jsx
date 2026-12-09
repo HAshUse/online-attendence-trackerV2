@@ -1,6 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import API from "../services/api";
 import { useNavigate, useParams, Link } from "react-router-dom";
+import {
+  getISTMonthKey,
+  getISTDateKey,
+  formatDateDisplay,
+  parse24,
+  isSafeHttpUrl,
+  extractApiErrorMessage,
+} from "../utils/dateTimeHelpers";
 import {
   Plus,
   BarChart3,
@@ -13,16 +21,23 @@ import {
   Clock,
   Video,
   Download,
-  Users,
-  ExternalLink,
   ChevronRight,
-  ArrowLeft,
   Sparkles,
+  AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 import Toast from "../components/Toast";
 
+function formatTime12(timeStr) {
+  if (!timeStr) return "";
+  const { hour, minute, period } = parse24(timeStr);
+  return `${Number(hour)}:${minute} ${period}`;
+}
+
 function Dashboard() {
   const [classes, setClasses] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [branchName, setBranchName] = useState("");
   const [menuOpenId, setMenuOpenId] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
@@ -30,28 +45,41 @@ function Dashboard() {
   const [exportingMonth, setExportingMonth] = useState(null);
   const [syncingRecordings, setSyncingRecordings] = useState(false);
   const [toast, setToast] = useState(null);
+  const copyTimerRef = useRef(null);
 
   const navigate = useNavigate();
   const { branchId } = useParams();
 
-  const showToast = (message, type = "info", title = "") => {
-    setToast({ message, type, title, id: Date.now() });
-  };
+  const showToast = useCallback((message, type = "info", title = "", actionUrl = null) => {
+    setToast({ message, type, title, actionUrl, id: Date.now() });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   /* ================= FETCH CLASSES (BY BRANCH) ================= */
-  useEffect(() => {
-    const fetchClasses = async () => {
-      try {
-        const res = await API.get(`/classes/my?branchId=${branchId}`);
-        setClasses(res.data);
-      } catch (err) {
-        console.log(err);
-        showToast("Failed to load classes for this branch.", "error");
-      }
-    };
+  const fetchClasses = useCallback(async () => {
+    if (!branchId) return;
+    setLoading(true);
+    setLoadError("");
+    try {
+      const res = await API.get(`/classes/my?branchId=${branchId}`);
+      setClasses(res.data);
+    } catch (err) {
+      const msg = extractApiErrorMessage(err, "Failed to load classes for this branch.");
+      setLoadError(msg);
+      showToast(msg, "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [branchId, showToast]);
 
-    if (branchId) fetchClasses();
-  }, [branchId]);
+  useEffect(() => {
+    fetchClasses();
+  }, [fetchClasses]);
 
   /* ================= FETCH BRANCH NAME ================= */
   useEffect(() => {
@@ -59,7 +87,7 @@ function Dashboard() {
       try {
         const res = await API.get(`/branches/${branchId}`);
         setBranchName(res.data.name);
-      } catch (err) {
+      } catch {
         setBranchName("Branch");
       }
     };
@@ -92,7 +120,7 @@ function Dashboard() {
       setClasses((prev) => prev.filter((c) => c._id !== classId));
       showToast("Class deleted successfully.", "info", "Class Removed");
     } catch (err) {
-      showToast(err.response?.data?.message || "Failed to delete class.", "error");
+      showToast(extractApiErrorMessage(err, "Failed to delete class."), "error");
     }
   };
 
@@ -110,7 +138,8 @@ function Dashboard() {
       .then(() => {
         setCopiedId(classCode);
         showToast("Join link copied to clipboard!", "success", "Link Copied");
-        setTimeout(() => setCopiedId(null), 2000);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => setCopiedId(null), 2000);
       })
       .catch(() => {
         window.prompt("Copy this link:", joinUrl);
@@ -123,18 +152,19 @@ function Dashboard() {
       setExportingMonth(monthStr);
       const res = await API.get(
         `/attendance/overall/export/${branchId}?month=${monthStr}`,
-        { responseType: "blob" }
+        { responseType: "blob", timeout: 60000 }
       );
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const link = document.createElement("a");
       link.href = url;
-      link.setAttribute("download", `${branchName}_${monthStr}_attendance.xlsx`);
+      link.setAttribute("download", `${branchName || "branch"}_${monthStr}_attendance.xlsx`);
       document.body.appendChild(link);
       link.click();
       link.remove();
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
       showToast(`Exported ${monthStr} register.`, "success", "Download Complete");
     } catch (err) {
-      showToast("Failed to export month attendance.", "error");
+      showToast(extractApiErrorMessage(err, "Failed to export month attendance."), "error");
     } finally {
       setExportingMonth(null);
     }
@@ -142,20 +172,43 @@ function Dashboard() {
 
   /* ================= SYNC ALL RECORDINGS TO MASTER SHEET ================= */
   const handleSyncRecordingsSheet = async () => {
+    let newTab = null;
+    try {
+      newTab = window.open("about:blank", "_blank");
+    } catch { /* ignore popup blocker */ }
+
     try {
       setSyncingRecordings(true);
-      const res = await API.post(`/attendance/branch/${branchId}/sync-recordings`);
-      showToast(
-        res.data?.message || "Branch recordings synced to Google Sheet!",
-        "success",
-        "Synced to Sheet"
+      const res = await API.post(
+        `/attendance/branch/${branchId}/sync-recordings`,
+        {},
+        { timeout: 90000 }
       );
-      if (res.data?.sheetUrl) {
-        window.open(res.data.sheetUrl, "_blank");
+      const sheetUrl = res.data?.sheetUrl;
+      const safeUrl = isSafeHttpUrl(sheetUrl) ? sheetUrl : null;
+
+      if (safeUrl) {
+        if (newTab && !newTab.closed) {
+          newTab.location.href = safeUrl;
+        }
+        showToast(
+          res.data?.message || "Branch recordings synced to Google Sheet!",
+          "success",
+          "Synced to Sheet",
+          safeUrl
+        );
+      } else {
+        if (newTab && !newTab.closed) newTab.close();
+        showToast(
+          res.data?.message || "Branch recordings synced to Google Sheet!",
+          "success",
+          "Synced to Sheet"
+        );
       }
     } catch (err) {
+      if (newTab && !newTab.closed) newTab.close();
       showToast(
-        err.response?.data?.message || "Failed to sync recordings to Google Sheet.",
+        extractApiErrorMessage(err, "Failed to sync recordings to Google Sheet."),
         "error"
       );
     } finally {
@@ -163,24 +216,15 @@ function Dashboard() {
     }
   };
 
-  // Distinct months calculation
+  // Distinct months calculation aligned to IST classDate / createdAt
   const months = Array.from(
-    new Set(
-      classes.map((c) => {
-        const d = new Date(c.createdAt);
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      })
-    )
+    new Set(classes.map((c) => getISTMonthKey(c)).filter(Boolean))
   ).sort((a, b) => b.localeCompare(a));
 
   const filteredClasses =
     selectedMonth === "ALL"
       ? classes
-      : classes.filter((c) => {
-          const d = new Date(c.createdAt);
-          const m = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-          return m === selectedMonth;
-        });
+      : classes.filter((c) => getISTMonthKey(c) === selectedMonth);
 
   return (
     <div className="min-h-screen bg-[var(--bg)] px-4 py-8 sm:px-6 md:px-10 transition-colors duration-200">
@@ -250,33 +294,43 @@ function Dashboard() {
                   : "bg-[var(--bg-secondary)] text-[var(--subtext)] border-[var(--border)] hover:text-[var(--text)]"
               }`}
             >
-              All Classes ({classes.length})
+              {loading ? "Loading..." : `All Classes (${classes.length})`}
             </button>
-            {months.map((m) => (
-              <button
-                key={m}
-                onClick={() => setSelectedMonth(m)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
-                  selectedMonth === m
-                    ? "bg-[var(--primary)] text-white border-transparent shadow-xs"
-                    : "bg-[var(--bg-secondary)] text-[var(--subtext)] border-[var(--border)] hover:text-[var(--text)]"
-                }`}
-              >
-                {new Date(m + "-01").toLocaleDateString(undefined, {
-                  month: "short",
-                  year: "numeric",
-                })}
-              </button>
-            ))}
+            {months.map((m) => {
+              const [y, mon] = m.split("-").map(Number);
+              const label =
+                y && mon
+                  ? new Date(Date.UTC(y, mon - 1, 15)).toLocaleDateString("en-US", {
+                      timeZone: "UTC",
+                      month: "short",
+                      year: "numeric",
+                    })
+                  : m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setSelectedMonth(m)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
+                    selectedMonth === m
+                      ? "bg-[var(--primary)] text-white border-transparent shadow-xs"
+                      : "bg-[var(--bg-secondary)] text-[var(--subtext)] border-[var(--border)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
 
           {selectedMonth !== "ALL" && (
             <button
+              type="button"
               onClick={() => handleExportMonth(selectedMonth)}
               disabled={exportingMonth === selectedMonth}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-semibold hover:bg-emerald-500/25 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
               <span>
                 {exportingMonth === selectedMonth ? "Exporting..." : `Download ${selectedMonth} Excel`}
               </span>
@@ -285,7 +339,33 @@ function Dashboard() {
         </div>
 
         {/* CLASS CARDS GRID */}
-        {filteredClasses.length === 0 ? (
+        {loading ? (
+          <div className="flex flex-col items-center justify-center py-20 gap-3 text-[var(--subtext)] text-sm">
+            <div className="w-8 h-8 border-3 border-[var(--border)] border-t-[var(--primary)] rounded-full animate-spin" />
+            <span>Loading classes...</span>
+          </div>
+        ) : loadError && classes.length === 0 ? (
+          <div
+            role="alert"
+            className="rounded-3xl border border-rose-500/25 bg-[var(--card)] p-10 text-center max-w-md mx-auto"
+          >
+            <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-400 flex items-center justify-center mx-auto mb-3">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-bold text-[var(--text)] mb-1">
+              Failed to load classes
+            </h3>
+            <p className="text-xs sm:text-sm text-[var(--subtext)] mb-5">{loadError}</p>
+            <button
+              type="button"
+              onClick={fetchClasses}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs sm:text-sm font-semibold cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Retry</span>
+            </button>
+          </div>
+        ) : filteredClasses.length === 0 ? (
           <div className="rounded-3xl border border-dashed border-[var(--border)] bg-[var(--card)]/50 p-12 text-center">
             <div className="w-14 h-14 rounded-2xl bg-[var(--primary-light)] text-[var(--primary)] flex items-center justify-center mx-auto mb-4">
               <Calendar className="w-7 h-7" />
@@ -297,6 +377,7 @@ function Dashboard() {
               Create a scheduled Google Meet class to invite students and track telemetry live.
             </p>
             <button
+              type="button"
               onClick={() => navigate(`/create-class/${branchId}`)}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs sm:text-sm font-semibold shadow-md shadow-indigo-500/25 cursor-pointer"
             >
@@ -306,13 +387,41 @@ function Dashboard() {
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {filteredClasses.map((cls) => {
-              const isCustom = !cls.meetLink?.includes("meet.google.com");
-              const isAuto = cls.meetMode === "auto" || (!isCustom && cls.googleCalendarEventId);
+              const isAuto = cls.meetMode === "auto" || !!cls.meetLink?.includes("meet.google.com");
+              const isExpired = cls.expiresAt && new Date(cls.expiresAt).getTime() <= Date.now();
+              const dateDisplay =
+                formatDateDisplay(cls.classDate) ||
+                formatDateDisplay(getISTDateKey(cls.createdAt)) ||
+                new Date(cls.createdAt).toLocaleDateString("en-US", {
+                  timeZone: "Asia/Kolkata",
+                  weekday: "short",
+                  month: "short",
+                  day: "numeric",
+                });
+              const timeDisplay =
+                cls.startTime && cls.endTime
+                  ? `${formatTime12(cls.startTime)} – ${formatTime12(cls.endTime)} IST`
+                  : cls.startTime
+                  ? `${formatTime12(cls.startTime)} IST`
+                  : new Date(cls.createdAt).toLocaleTimeString([], {
+                      timeZone: "Asia/Kolkata",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    });
 
               return (
                 <div
                   key={cls._id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => navigate(`/class/${cls._id}`)}
+                  onKeyDown={(e) => {
+                    if (e.target.closest(".card-menu-wrapper, button, a")) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      navigate(`/class/${cls._id}`);
+                    }
+                  }}
                   className="group relative rounded-2xl border border-[var(--border)] bg-[var(--card)] hover:border-[var(--border-focus)] p-5 sm:p-6 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] transition-all duration-200 cursor-pointer flex flex-col justify-between hover:-translate-y-0.5"
                 >
                   <div>
@@ -326,12 +435,18 @@ function Dashboard() {
                               : "bg-blue-500/10 text-blue-400 border-blue-500/25"
                           }`}
                         >
-                          <Video className="w-3 h-3" />
+                          <Video className="w-3 h-3" aria-hidden="true" />
                           {isAuto ? "Google Meet" : "Custom Link"}
                         </span>
                         {cls.classCode && (
                           <span className="font-mono text-[11px] font-bold text-[var(--primary)] bg-[var(--primary-light)] px-2 py-0.5 rounded-md border border-[var(--primary)]/20">
                             #{cls.classCode}
+                          </span>
+                        )}
+                        {!isExpired && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                            Active
                           </span>
                         )}
                       </div>
@@ -342,6 +457,10 @@ function Dashboard() {
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button
+                          type="button"
+                          aria-label={`Class options for ${cls.className}`}
+                          aria-expanded={menuOpenId === cls._id}
+                          aria-haspopup="menu"
                           onClick={() =>
                             setMenuOpenId(menuOpenId === cls._id ? null : cls._id)
                           }
@@ -351,8 +470,13 @@ function Dashboard() {
                         </button>
 
                         {menuOpenId === cls._id && (
-                          <div className="absolute right-0 top-9 w-36 rounded-xl border border-[var(--border)] bg-[var(--card)]/95 backdrop-blur-xl shadow-xl p-1 z-30 animate-[dropdownIn_0.15s_ease-out]">
+                          <div
+                            role="menu"
+                            className="absolute right-0 top-9 w-36 rounded-xl border border-[var(--border)] bg-[var(--card)]/95 backdrop-blur-xl shadow-xl p-1 z-30 animate-[dropdownIn_0.15s_ease-out]"
+                          >
                             <button
+                              type="button"
+                              role="menuitem"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setMenuOpenId(null);
@@ -364,6 +488,8 @@ function Dashboard() {
                               <span>Edit Class</span>
                             </button>
                             <button
+                              type="button"
+                              role="menuitem"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleDelete(cls._id, cls.className);
@@ -385,49 +511,45 @@ function Dashboard() {
                     {/* TIMING INFO */}
                     <div className="space-y-1 text-xs text-[var(--subtext)] mb-4">
                       <div className="flex items-center gap-2">
-                        <Calendar className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                        <span>
-                          {new Date(cls.createdAt).toLocaleDateString(undefined, {
-                            weekday: "short",
-                            month: "short",
-                            day: "numeric",
-                          })}
-                        </span>
+                        <Calendar className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                        <span>{dateDisplay}</span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <Clock className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                        <span>
-                          {new Date(cls.createdAt).toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                        </span>
+                        <Clock className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                        <span>{timeDisplay}</span>
                       </div>
                     </div>
                   </div>
 
                   {/* BOTTOM ACTIONS */}
                   <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2">
-                    <button
-                      onClick={(e) => handleCopyLink(cls.classCode || cls.code, e)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--card-hover)] border border-[var(--border)] text-[var(--text)] text-xs font-semibold transition-colors cursor-pointer"
-                      title="Copy student join link"
-                    >
-                      {copiedId === (cls.classCode || cls.code) ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                          <span className="text-emerald-400">Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5 text-[var(--subtext)]" />
-                          <span>Join Link</span>
-                        </>
-                      )}
-                    </button>
+                    {isExpired ? (
+                      <span className="inline-flex items-center px-3 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-400 text-xs font-semibold">
+                        Class Expired
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => handleCopyLink(cls.classCode || cls.code, e)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--card-hover)] border border-[var(--border)] text-[var(--text)] text-xs font-semibold transition-colors cursor-pointer"
+                        title="Copy student join link"
+                      >
+                        {copiedId === (cls.classCode || cls.code) ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                            <span className="text-emerald-400">Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5 text-[var(--subtext)]" aria-hidden="true" />
+                            <span>Join Link</span>
+                          </>
+                        )}
+                      </button>
+                    )}
 
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--primary)] group-hover:translate-x-0.5 transition-transform">
-                      View Attendance <ChevronRight className="w-3.5 h-3.5" />
+                      View Attendance <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
                     </span>
                   </div>
                 </div>
@@ -443,6 +565,8 @@ function Dashboard() {
           message={toast.message}
           type={toast.type}
           title={toast.title}
+          actionUrl={toast.actionUrl}
+          actionLabel="Open Sheet ↗"
           onClose={() => setToast(null)}
         />
       )}

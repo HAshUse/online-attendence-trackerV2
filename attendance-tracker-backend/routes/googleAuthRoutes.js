@@ -1,10 +1,37 @@
 import express from "express";
+import jwt from "jsonwebtoken";
 import { google } from "googleapis";
 import oauth2Client, { createOAuth2Client, SCOPES } from "../config/googleOAuth.js";
 import protect from "../middleware/authMiddleware.js";
 import Teacher from "../models/Teacher.js";
 
 const router = express.Router();
+
+const isAllowedFrontendOrigin = (origin) => {
+  if (!origin || typeof origin !== "string") return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+
+    let envFrontendOrigin = null;
+    if (process.env.FRONTEND_URL) {
+      try {
+        envFrontendOrigin = new URL(process.env.FRONTEND_URL).origin;
+      } catch {
+        envFrontendOrigin = null;
+      }
+    }
+
+    return (
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "attendance-tracker-frontend-yg94.onrender.com" ||
+      (envFrontendOrigin !== null && parsed.origin === envFrontendOrigin)
+    );
+  } catch {
+    return false;
+  }
+};
 
 /* =====================================================
    GET /api/auth/google/url
@@ -24,12 +51,15 @@ router.get("/url", protect, (req, res) => {
     } catch (e) {}
   }
 
-  // Pass both teacherId and frontendOrigin in state
-  const statePayload = JSON.stringify({
-    teacherId: req.user._id.toString(),
-    frontendOrigin: frontendOrigin || "",
-  });
-  const encodedState = Buffer.from(statePayload).toString("base64url");
+  // Sign teacherId and frontendOrigin in state to prevent tampering/open redirect
+  const encodedState = jwt.sign(
+    {
+      teacherId: req.user._id.toString(),
+      frontendOrigin: isAllowedFrontendOrigin(frontendOrigin) ? frontendOrigin : "",
+    },
+    process.env.JWT_SECRET,
+    { expiresIn: "15m" }
+  );
 
   const url = client.generateAuthUrl({
     access_type: "offline",   // get refresh_token
@@ -53,23 +83,17 @@ router.get("/callback", async (req, res) => {
 
   if (state) {
     try {
-      const decoded = Buffer.from(state, "base64url").toString("utf8");
-      const parsed = JSON.parse(decoded);
+      const parsed = jwt.verify(state, process.env.JWT_SECRET);
       teacherId = parsed.teacherId;
       frontendOrigin = parsed.frontendOrigin;
-    } catch (e) {
-      teacherId = state;
+    } catch {
+      teacherId = null;
     }
   }
 
   const getFrontendBaseUrl = () => {
-    // 1. If origin passed from the frontend request, prioritize it
-    if (
-      frontendOrigin &&
-      frontendOrigin.startsWith("http") &&
-      !frontendOrigin.includes("your-backend") &&
-      !frontendOrigin.includes("online-attendence-tracker-v2.onrender.com")
-    ) {
+    // 1. If validated origin passed from the frontend request, prioritize it
+    if (isAllowedFrontendOrigin(frontendOrigin)) {
       return frontendOrigin.replace(/\/$/, "");
     }
 

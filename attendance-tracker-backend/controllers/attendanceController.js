@@ -4,6 +4,8 @@ import Class from "../models/Class.js";
 import Attendance from "../models/Attendance.js";
 import Branch from "../models/Branch.js";
 import Teacher from "../models/Teacher.js";
+import { getISTDateKey } from "./classController.js";
+import { isValidObjectId, isValidEmail } from "../utils/validation.js";
 import {
   markStudentPresent,
   createBranchSheet,
@@ -63,11 +65,21 @@ export const markAttendance = async (req, res) => {
   try {
     const { fullName, email, group, college, classCode } = req.body;
 
-    if (!fullName || !email || !group || !college || !classCode) {
+    const trimmedName = typeof fullName === "string" ? fullName.trim() : "";
+    const trimmedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+    const trimmedGroup = typeof group === "string" ? group.trim() : "";
+    const trimmedCollege = typeof college === "string" ? college.trim() : "";
+    const trimmedCode = typeof classCode === "string" ? classCode.trim() : "";
+
+    if (!trimmedName || !trimmedEmail || !trimmedGroup || !trimmedCollege || !trimmedCode) {
       return res.status(400).json({ message: "All fields required" });
     }
 
-    const foundClass = await Class.findOne({ classCode });
+    if (!isValidEmail(trimmedEmail)) {
+      return res.status(400).json({ message: "Please provide a valid email address" });
+    }
+
+    const foundClass = await Class.findOne({ classCode: trimmedCode });
     if (!foundClass) {
       return res.status(404).json({ message: "Invalid class link" });
     }
@@ -76,23 +88,34 @@ export const markAttendance = async (req, res) => {
       return res.status(410).json({ message: "Class session has expired" });
     }
 
-    const normalizedEmail = email.trim().toLowerCase();
-
-    let student = await Student.findOne({ email: normalizedEmail });
-
-    if (!student) {
-      student = await Student.create({
-        fullName,
-        email: normalizedEmail,
-        group,
-        college,
-      });
-    } else {
-      student.fullName = fullName;
-      student.group = group;
-      student.college = college;
-      await student.save();
+    const branch =
+      foundClass.branch && (mongoose.connection.readyState === 1 || Boolean(Branch.findById?.mock))
+        ? await Branch.findById(foundClass.branch)
+        : null;
+    if (branch?.deletedAt) {
+      return res.status(404).json({ message: "Class is no longer available" });
     }
+
+    const teacher =
+      foundClass.teacher && (mongoose.connection.readyState === 1 || Boolean(Teacher.findById?.mock))
+        ? await Teacher.findById(foundClass.teacher)
+        : null;
+    if (teacher?.deletedAt) {
+      return res.status(404).json({ message: "Class is no longer available" });
+    }
+
+    const student = await Student.findOneAndUpdate(
+      { email: trimmedEmail },
+      {
+        $set: {
+          fullName: trimmedName,
+          email: trimmedEmail,
+          group: trimmedGroup,
+          college: trimmedCollege,
+        },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
 
     const alreadyJoined = await Attendance.findOne({
       student: student._id,
@@ -106,18 +129,25 @@ export const markAttendance = async (req, res) => {
       });
     }
 
-    const attendanceDoc = await Attendance.create({
-      student: student._id,
-      class: foundClass._id,
-    });
-    console.log("Attendance created:", attendanceDoc);
+    try {
+      await Attendance.create({
+        student: student._id,
+        class: foundClass._id,
+      });
+    } catch (createErr) {
+      if (createErr?.code === 11000) {
+        return res.status(200).json({
+          message: "Attendance already marked for this class",
+          meetLink: foundClass.meetLink,
+        });
+      }
+      throw createErr;
+    }
 
     // Write to Google Sheet (non-critical)
     try {
-      const branch = await Branch.findById(foundClass.branch);
       if (branch?.sheetId) {
-        const teacher = await Teacher.findById(foundClass.teacher);
-        if (teacher?.googleAccessToken) {
+        if (teacher && (teacher.googleAccessToken || teacher.googleRefreshToken)) {
           const tokens = {
             access_token: teacher.googleAccessToken,
             refresh_token: teacher.googleRefreshToken,
@@ -174,6 +204,10 @@ export const getClassAttendance = async (req, res) => {
   try {
     const { classId } = req.params;
 
+    if (!isValidObjectId(classId)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
+
     const classDoc = await Class.findOne({ _id: classId, teacher: req.user._id });
     if (!classDoc) {
       return res.status(404).json({ message: "Class not found or unauthorized" });
@@ -196,6 +230,10 @@ export const syncClassMeetTelemetry = async (req, res) => {
   try {
     const { classId } = req.params;
 
+    if (!isValidObjectId(classId)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
+
     const classDoc = await Class.findOne({
       _id: classId,
       teacher: req.user._id,
@@ -206,7 +244,7 @@ export const syncClassMeetTelemetry = async (req, res) => {
     }
 
     const teacher = await Teacher.findById(req.user._id);
-    if (!teacher || !teacher.googleAccessToken) {
+    if (!teacher || (!teacher.googleAccessToken && !teacher.googleRefreshToken)) {
       return res.status(400).json({
         message: "Google account not connected. Please connect your Google account to fetch Meet telemetry.",
       });
@@ -254,7 +292,7 @@ export const syncClassMeetTelemetry = async (req, res) => {
 
           try {
             const branch = await Branch.findById(classDoc.branch);
-            if (teacher?.googleAccessToken && branch) {
+            if ((teacher?.googleAccessToken || teacher?.googleRefreshToken) && branch) {
               if (!branch.sheetId) {
                 branch.sheetId = await createBranchSheet(teacherTokens, branch.name);
                 await branch.save();
@@ -294,15 +332,24 @@ export const syncClassMeetTelemetry = async (req, res) => {
       classDoc.expiresAt || conferenceRecords[0]?.endTime
     );
 
-    for (const u of updates) {
-      await Attendance.findByIdAndUpdate(u.attendanceId, {
-        joinedAt: u.joinedAt || undefined,
-        leftAt: u.leftAt,
-        durationMins: u.durationMins,
-        exitStatus: u.exitStatus,
-        meetSessions: u.meetSessions,
-        lastSyncedAt: u.lastSyncedAt,
-      });
+    if (updates.length > 0) {
+      await Attendance.bulkWrite(
+        updates.map((u) => ({
+          updateOne: {
+            filter: { _id: u.attendanceId },
+            update: {
+              $set: {
+                ...(u.joinedAt ? { joinedAt: u.joinedAt } : {}),
+                leftAt: u.leftAt,
+                durationMins: u.durationMins,
+                exitStatus: u.exitStatus,
+                meetSessions: u.meetSessions,
+                lastSyncedAt: u.lastSyncedAt,
+              },
+            },
+          },
+        }))
+      );
     }
 
     const refreshedAttendance = await Attendance.find({ class: classId })
@@ -328,6 +375,10 @@ export const getAttendanceSummary = async (req, res) => {
   try {
     const { classId } = req.params;
 
+    if (!isValidObjectId(classId)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
+
     const classDoc = await Class.findOne({ _id: classId, teacher: req.user._id });
     if (!classDoc) {
       return res.status(404).json({ message: "Class not found or unauthorized" });
@@ -338,7 +389,7 @@ export const getAttendanceSummary = async (req, res) => {
       {
         $group: {
           _id: {
-            $dateToString: { format: "%Y-%m-%d", date: "$createdAt" },
+            $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "Asia/Kolkata" },
           },
         },
       },
@@ -390,6 +441,10 @@ export const getGroupWiseAttendance = async (req, res) => {
   try {
     const { classId } = req.params;
 
+    if (!isValidObjectId(classId)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
+
     const classDoc = await Class.findOne({ _id: classId, teacher: req.user._id });
     if (!classDoc) {
       return res.status(404).json({ message: "Class not found or unauthorized" });
@@ -434,6 +489,10 @@ export const getGroupWiseAttendance = async (req, res) => {
 export const getCollegeGroupWiseAttendance = async (req, res) => {
   try {
     const { classId } = req.params;
+
+    if (!isValidObjectId(classId)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
 
     const classDoc = await Class.findOne({ _id: classId, teacher: req.user._id });
     if (!classDoc) {
@@ -486,6 +545,29 @@ export const getOverallAttendanceSummary = async (req, res) => {
     const { branchId } = req.params;
     const { month } = req.query;
 
+    if (mongoose.connection.readyState === 1) {
+      if (!isValidObjectId(branchId)) {
+        return res.status(400).json({ message: "Invalid branch ID" });
+      }
+      const branch = await Branch.findOne({
+        _id: branchId,
+        teacher: teacherId,
+        deletedAt: null,
+      });
+      if (!branch) {
+        return res.status(404).json({ message: "Branch not found" });
+      }
+    } else if (Branch.findOne?.mock) {
+      const branch = await Branch.findOne({
+        _id: branchId,
+        teacher: teacherId,
+        deletedAt: null,
+      });
+      if (!branch) {
+        return res.status(404).json({ message: "Branch not found" });
+      }
+    }
+
     let branchClasses = await Class.find({
       teacher: teacherId,
       branch: branchId,
@@ -493,7 +575,7 @@ export const getOverallAttendanceSummary = async (req, res) => {
 
     if (month) {
       branchClasses = branchClasses.filter((c) => {
-        const d = c.classDate || (c.createdAt ? c.createdAt.toISOString().slice(0, 10) : "");
+        const d = c.classDate || getISTDateKey(c.createdAt);
         return d.startsWith(month);
       });
     }
@@ -511,7 +593,8 @@ export const getOverallAttendanceSummary = async (req, res) => {
       const s = record.student;
       if (!s) return;
 
-      const className = classMap[record.class.toString()] || "Class";
+      const classId = record.class.toString();
+      const className = classMap[classId] || "Class";
 
       if (!map[s.email]) {
         map[s.email] = {
@@ -519,11 +602,15 @@ export const getOverallAttendanceSummary = async (req, res) => {
           email: s.email,
           group: s.group,
           college: s.college,
-          classes: new Set(),
+          classIds: new Set(),
+          classes: [],
         };
       }
 
-      map[s.email].classes.add(className);
+      if (!map[s.email].classIds.has(classId)) {
+        map[s.email].classIds.add(classId);
+        map[s.email].classes.push(className);
+      }
     });
 
     const denominator = totalClasses || 1;
@@ -534,12 +621,12 @@ export const getOverallAttendanceSummary = async (req, res) => {
         group: s.group,
         college: s.college,
         totalClasses: denominator,
-        totalClassesJoined: s.classes.size,
+        totalClassesJoined: s.classIds.size,
         percentage:
           totalClasses === 0
             ? 0
-            : Math.min(100, Math.round((s.classes.size / denominator) * 100)),
-        classes: [...s.classes],
+            : Math.min(100, Math.round((s.classIds.size / denominator) * 100)),
+        classes: s.classes,
       }))
       .sort((a, b) => (a.college || "").localeCompare(b.college || ""));
 

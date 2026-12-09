@@ -4,7 +4,7 @@ const adminProtect = (req, res, next) => {
   const authHeader = req.headers.authorization;
   const token =
     authHeader && authHeader.startsWith("Bearer")
-      ? authHeader.split(" ")[1]
+      ? authHeader.split(/\s+/)[1]
       : null;
 
   if (!token) {

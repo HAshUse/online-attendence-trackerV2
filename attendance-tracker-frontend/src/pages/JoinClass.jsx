@@ -1,15 +1,36 @@
 import { useParams } from "react-router-dom";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import API from "../services/api";
+import { isSafeHttpUrl, extractApiErrorMessage } from "../utils/dateTimeHelpers";
 import logo from "../assets/logo.png";
 
+/**
+ * Parse an IST classDate ("YYYY-MM-DD") + timeStr ("HH:MM" or "HH:MM:SS") safely into UTC ms.
+ * Returns NaN if invalid.
+ */
+function parseISTDateTimeMs(classDate, timeStr) {
+  if (!classDate || !timeStr || typeof classDate !== "string" || typeof timeStr !== "string") {
+    return NaN;
+  }
+  const cleanTime = timeStr.trim();
+  const normalized = /^\d{2}:\d{2}:\d{2}$/.test(cleanTime)
+    ? cleanTime
+    : /^\d{2}:\d{2}$/.test(cleanTime)
+    ? `${cleanTime}:00`
+    : "";
+  if (!normalized) return NaN;
+  return new Date(`${classDate}T${normalized}+05:30`).getTime();
+}
+
 const JoinClass = () => {
-  // Apply dark mode on this standalone public page
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", "dark");
-    return () => document.documentElement.removeAttribute("data-theme");
-  }, []);
   const { classCode } = useParams();
+  const redirectTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
 
   let savedProfile = null;
   try {
@@ -71,12 +92,13 @@ const JoinClass = () => {
       try {
         const res = await API.get(`/classes/by-code/${classCode}`);
         setClassInfo(res.data);
-        if (res.data.isExpired || new Date(res.data.expiresAt) <= new Date()) {
+        const expMs = res.data?.expiresAt ? new Date(res.data.expiresAt).getTime() : NaN;
+        if (res.data.isExpired || (!Number.isNaN(expMs) && expMs <= Date.now())) {
           setExpired(true);
           setTimeLeft("Expired");
         }
       } catch (err) {
-        setError(err.response?.data?.message || "Invalid or expired class link");
+        setError(extractApiErrorMessage(err, "Invalid or expired class link"));
         setExpired(true);
       } finally {
         setLoading(false);
@@ -90,8 +112,8 @@ const JoinClass = () => {
           setColleges(res.data);
           localStorage.setItem("app_colleges", JSON.stringify(res.data));
         }
-      } catch (err) {
-        console.warn("Error loading colleges list, using cached/defaults:", err);
+      } catch {
+        // Keep cached/default colleges silently
       }
     };
 
@@ -105,25 +127,23 @@ const JoinClass = () => {
     if (!classInfo?.expiresAt) return;
 
     const expiryUTC = new Date(classInfo.expiresAt).getTime();
+    if (Number.isNaN(expiryUTC)) return;
 
-    let startUTC = null;
-    if (classInfo.classDate && classInfo.startTime) {
-      startUTC = new Date(`${classInfo.classDate}T${classInfo.startTime}:00+05:30`).getTime();
-    } else {
-      startUTC = expiryUTC - 90 * 60 * 1000;
-    }
+    const parsedStart = parseISTDateTimeMs(classInfo.classDate, classInfo.startTime);
+    const startUTC = !Number.isNaN(parsedStart)
+      ? parsedStart
+      : expiryUTC - 90 * 60 * 1000;
 
-    const interval = setInterval(() => {
+    const updateCountdown = () => {
       const nowUTC = Date.now();
 
       if (expiryUTC <= nowUTC) {
         setExpired(true);
         setTimeLeft("Session Expired");
-        clearInterval(interval);
-        return;
+        return false;
       }
 
-      if (startUTC && nowUTC < startUTC) {
+      if (!Number.isNaN(startUTC) && nowUTC < startUTC) {
         const diff = startUTC - nowUTC;
         const totalSeconds = Math.floor(diff / 1000);
         const hrs = Math.floor(totalSeconds / 3600);
@@ -146,6 +166,15 @@ const JoinClass = () => {
             : `Live • ${mins}m ${secs}s left`
         );
       }
+      return true;
+    };
+
+    if (!updateCountdown()) return;
+
+    const interval = setInterval(() => {
+      if (!updateCountdown()) {
+        clearInterval(interval);
+      }
     }, 1000);
 
     return () => clearInterval(interval);
@@ -154,12 +183,14 @@ const JoinClass = () => {
   const getScheduledTimeString = () => {
     if (!classInfo?.expiresAt) return "";
     const expiryUTC = new Date(classInfo.expiresAt).getTime();
+    if (Number.isNaN(expiryUTC)) return "";
 
-    // Use stored startTime string directly if available (avoids timezone drift)
-    const startUTC =
-      classInfo.classDate && classInfo.startTime
-        ? new Date(`${classInfo.classDate}T${classInfo.startTime}:00+05:30`).getTime()
-        : expiryUTC - 90 * 60 * 1000;
+    const parsedStart = parseISTDateTimeMs(classInfo.classDate, classInfo.startTime);
+    const startUTC = !Number.isNaN(parsedStart)
+      ? parsedStart
+      : expiryUTC - 90 * 60 * 1000;
+
+    if (Number.isNaN(startUTC)) return "";
 
     const startStr = new Date(startUTC).toLocaleTimeString("en-IN", {
       timeZone: "Asia/Kolkata",
@@ -168,23 +199,16 @@ const JoinClass = () => {
       hour12: true,
     });
 
-    // Use stored endTime string directly if available to avoid expiresAt drift
-    let endStr;
-    if (classInfo.classDate && classInfo.endTime) {
-      endStr = new Date(`${classInfo.classDate}T${classInfo.endTime}:00+05:30`).toLocaleTimeString("en-IN", {
-        timeZone: "Asia/Kolkata",
-        hour: "numeric",
-        minute: "2-digit",
-        hour12: true,
-      });
-    } else {
-      endStr = new Date(expiryUTC).toLocaleTimeString("en-IN", {
-        timeZone: "Asia/Kolkata",
-        hour: "numeric",
-        minute: "2-digit",
-        hour12: true,
-      });
-    }
+    const parsedEnd = parseISTDateTimeMs(classInfo.classDate, classInfo.endTime);
+    const endUTC = !Number.isNaN(parsedEnd) ? parsedEnd : expiryUTC;
+    if (Number.isNaN(endUTC)) return "";
+
+    const endStr = new Date(endUTC).toLocaleTimeString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    });
 
     return `${startStr} – ${endStr} (IST)`;
   };
@@ -219,17 +243,18 @@ const JoinClass = () => {
       const successMsg = res.data.message || "Attendance marked successfully";
       setMessage(successMsg);
 
-      if (res.data.meetLink) {
+      if (res.data.meetLink && isSafeHttpUrl(res.data.meetLink)) {
         const meetUrl = res.data.meetLink;
         setJoinedMeetUrl(meetUrl);
 
         // Perform direct navigation for mobile browsers (avoids popup blockers)
-        setTimeout(() => {
+        if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+        redirectTimerRef.current = setTimeout(() => {
           window.location.href = meetUrl;
         }, 500);
       }
     } catch (err) {
-      setError(err.response?.data?.message || "Unable to mark attendance");
+      setError(extractApiErrorMessage(err, "Unable to mark attendance"));
     } finally {
       setSubmitting(false);
     }
@@ -239,7 +264,10 @@ const JoinClass = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[var(--bg)] flex flex-col items-center justify-center p-5 relative overflow-hidden">
+      <div
+        data-theme="dark"
+        className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex flex-col items-center justify-center p-5 relative overflow-hidden"
+      >
         <div className="flex flex-col items-center gap-3.5 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-10 z-10">
           <div className="w-8 h-8 border-3 border-[var(--border)] border-t-[var(--primary)] rounded-full animate-spin" />
           <p className="text-[var(--subtext)] text-sm">Loading class details…</p>
@@ -249,7 +277,10 @@ const JoinClass = () => {
   }
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] flex flex-col items-center justify-center p-5 sm:p-8 relative overflow-hidden gap-5">
+    <div
+      data-theme="dark"
+      className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex flex-col items-center justify-center p-5 sm:p-8 relative overflow-hidden gap-5"
+    >
 
       {/* Background orbs */}
       <div className="fixed rounded-full pointer-events-none z-0 blur-[60px] w-[420px] h-[420px] -top-[140px] -right-[120px] bg-[radial-gradient(circle,rgba(99,102,241,0.22),transparent_70%)] animate-[orbFloat_8s_ease-in-out_infinite]" />
@@ -301,20 +332,26 @@ const JoinClass = () => {
 
         {/* Status messages */}
         {message && (
-          <div className="flex items-center gap-2.5 p-3 rounded-xl text-[13.5px] font-medium mb-3.5 leading-snug bg-emerald-500/10 border border-emerald-500/25 text-[var(--success)]">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+          <div
+            role="status"
+            className="flex items-center gap-2.5 p-3 rounded-xl text-[13.5px] font-medium mb-3.5 leading-snug bg-emerald-500/10 border border-emerald-500/25 text-[var(--success)]"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
             {message}
           </div>
         )}
         {error && (
-          <div className="flex items-center gap-2.5 p-3 rounded-xl text-[13.5px] font-medium mb-3.5 leading-snug bg-[var(--danger-light)] border border-red-500/25 text-[var(--danger)]">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <div
+            role="alert"
+            className="flex items-center gap-2.5 p-3 rounded-xl text-[13.5px] font-medium mb-3.5 leading-snug bg-[var(--danger-light)] border border-red-500/25 text-[var(--danger)]"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
             {error}
           </div>
         )}
 
         {/* Direct Google Meet Join Card (Crucial for Mobile browsers) */}
-        {joinedMeetUrl && (
+        {isSafeHttpUrl(joinedMeetUrl) && (
           <div className="flex flex-col items-center gap-3 p-4 rounded-xl text-center bg-indigo-500/15 border border-indigo-500/30 text-[var(--text)] mb-4">
             <p className="text-xs font-semibold text-[var(--subtext)] m-0">
               Opening Google Meet automatically... If it doesn't open, tap below:
@@ -325,7 +362,7 @@ const JoinClass = () => {
               rel="noreferrer"
               className="w-full py-3 px-4 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-bold rounded-xl text-sm no-underline shadow-md flex items-center justify-center gap-2 transition-all hover:scale-[1.02] active:scale-95"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
               Join Google Meet Now
             </a>
           </div>
@@ -340,8 +377,9 @@ const JoinClass = () => {
             )}
 
             <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-bold text-[var(--subtext)] uppercase tracking-wider">Full Name</label>
+              <label htmlFor="join-fullName" className="text-xs font-bold text-[var(--subtext)] uppercase tracking-wider">Full Name</label>
               <input
+                id="join-fullName"
                 name="fullName"
                 placeholder="Enter your full name"
                 value={formData.fullName}
@@ -352,8 +390,9 @@ const JoinClass = () => {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-bold text-[var(--subtext)] uppercase tracking-wider">Email Address</label>
+              <label htmlFor="join-email" className="text-xs font-bold text-[var(--subtext)] uppercase tracking-wider">Email Address</label>
               <input
+                id="join-email"
                 name="email"
                 type="email"
                 placeholder="Enter your email"
@@ -366,9 +405,10 @@ const JoinClass = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-bold text-[var(--subtext)] uppercase tracking-wider">Group</label>
+                <label htmlFor="join-group" className="text-xs font-bold text-[var(--subtext)] uppercase tracking-wider">Group</label>
                 <div className="relative">
                   <select
+                    id="join-group"
                     name="group"
                     value={formData.group}
                     onChange={handleChange}
@@ -382,14 +422,15 @@ const JoinClass = () => {
                     <option value="BCA" className="bg-[var(--card)] text-[var(--text)]">BCA</option>
                     <option value="BBA" className="bg-[var(--card)] text-[var(--text)]">BBA</option>
                   </select>
-                  <svg className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--subtext)] pointer-events-none" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                  <svg className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--subtext)] pointer-events-none" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
                 </div>
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-bold text-[var(--subtext)] uppercase tracking-wider">College</label>
+                <label htmlFor="join-college" className="text-xs font-bold text-[var(--subtext)] uppercase tracking-wider">College</label>
                 <div className="relative">
                   <select
+                    id="join-college"
                     name="college"
                     value={formData.college}
                     onChange={handleChange}

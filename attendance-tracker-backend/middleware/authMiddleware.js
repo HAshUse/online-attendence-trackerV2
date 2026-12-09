@@ -1,5 +1,6 @@
 import jwt from "jsonwebtoken";
 import Teacher from "../models/Teacher.js";
+import { isValidObjectId } from "../utils/validation.js";
 
 const protect = async (req, res, next) => {
   let token;
@@ -8,7 +9,7 @@ const protect = async (req, res, next) => {
     req.headers.authorization &&
     req.headers.authorization.startsWith("Bearer")
   ) {
-    token = req.headers.authorization.split(" ")[1];
+    token = req.headers.authorization.split(/\s+/)[1];
   }
 
   if (!token) {
@@ -17,6 +18,10 @@ const protect = async (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    if (!decoded?.id || !isValidObjectId(decoded.id)) {
+      return res.status(401).json({ message: "Teacher account not found or deactivated. Please log in again." });
+    }
 
     req.user = await Teacher.findById(decoded.id).select("-password");
 

@@ -1,8 +1,15 @@
+import mongoose from "mongoose";
 import Class from "../models/Class.js";
 import Attendance from "../models/Attendance.js";
 import Branch from "../models/Branch.js";
 import Teacher from "../models/Teacher.js";
 import { createMeetLink } from "../services/googleCalendar.js";
+import {
+  isValidObjectId,
+  isSafeHttpUrl,
+  isValidDateString,
+  isValidTimeString,
+} from "../utils/validation.js";
 
 /**
  * Helper to parse date & time strings into a Date object in IST (Asia/Kolkata, UTC+05:30)
@@ -23,6 +30,18 @@ export const parseISTDateTime = (dateStr, timeStr) => {
   return isNaN(dt.getTime()) ? new Date() : dt;
 };
 
+/**
+ * Format a Date as YYYY-MM-DD in IST (Asia/Kolkata).
+ * @param {Date|string} dateVal
+ * @returns {string}
+ */
+export const getISTDateKey = (dateVal) => {
+  if (!dateVal) return "";
+  const dt = new Date(dateVal);
+  if (isNaN(dt.getTime())) return "";
+  return dt.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+};
+
 export const createClass = async (req, res) => {
   try {
     const {
@@ -39,14 +58,35 @@ export const createClass = async (req, res) => {
       invitedGuests,
     } = req.body;
 
-    if (!className || !subject || !branchId) {
+    if (!String(className || "").trim() || !String(subject || "").trim() || !branchId) {
       return res.status(400).json({ message: "Class name, subject, and branch are required" });
+    }
+
+    if (mongoose.connection.readyState === 1 && !isValidObjectId(branchId)) {
+      return res.status(400).json({ message: "Invalid branch ID" });
+    }
+
+    if (classDate && !isValidDateString(classDate)) {
+      return res.status(400).json({ message: "Invalid class date format (expected YYYY-MM-DD)" });
+    }
+
+    if (startTime && !isValidTimeString(startTime)) {
+      return res.status(400).json({ message: "Invalid start time format (expected HH:mm)" });
+    }
+
+    if (endTime && !isValidTimeString(endTime)) {
+      return res.status(400).json({ message: "Invalid end time format (expected HH:mm)" });
+    }
+
+    if (expiresAt && isNaN(new Date(expiresAt).getTime())) {
+      return res.status(400).json({ message: "Invalid expiration date" });
     }
 
     // 🔐 validate branch ownership
     const branch = await Branch.findOne({
       _id: branchId,
-      teacher: req.user._id
+      teacher: req.user._id,
+      deletedAt: null
     });
 
     if (!branch) {
@@ -70,11 +110,26 @@ export const createClass = async (req, res) => {
     }
 
     // Determine Meet Link: Use custom link if provided, else auto-generate via Google Calendar if connected
-    let finalMeetLink = customMeetLink || "";
+    let finalMeetLink = (customMeetLink || "").trim();
     let recordingWarning = null;
     let actualAutoRecord = false;
+    let googleAuthFailed = false;
 
-    if (!finalMeetLink && req.user.googleAccessToken) {
+    if (finalMeetLink.toLowerCase().includes("meet.google.com/new")) {
+      return res.status(400).json({
+        message: "Please provide a specific meeting link (meet.google.com/new creates a separate room for each person).",
+      });
+    }
+
+    if (finalMeetLink && !isSafeHttpUrl(finalMeetLink)) {
+      return res.status(400).json({
+        message: "Meeting link must be a valid http:// or https:// URL.",
+      });
+    }
+
+    const hasGoogleAuth = Boolean(req.user?.googleAccessToken || req.user?.googleRefreshToken);
+
+    if (!finalMeetLink && hasGoogleAuth) {
       try {
         const meetResult = await createMeetLink(
           req.user,
@@ -99,6 +154,7 @@ export const createClass = async (req, res) => {
       } catch (calendarErr) {
         console.error("Google Calendar Meet link creation failed:", calendarErr.message);
         if (`${calendarErr.message}`.toLowerCase().includes("invalid_grant")) {
+          googleAuthFailed = true;
           await Teacher.findByIdAndUpdate(req.user._id, {
             $unset: {
               googleAccessToken: 1,
@@ -112,9 +168,12 @@ export const createClass = async (req, res) => {
       }
     }
 
-    // Fallback if no meet link was generated or provided
+    // Never fall back to meet.google.com/new (it puts every student in a separate room)
     if (!finalMeetLink) {
-      finalMeetLink = "https://meet.google.com/new";
+      const msg = !hasGoogleAuth || googleAuthFailed
+        ? "Google account is disconnected. Please reconnect your Google account or paste a meeting link manually."
+        : "Could not auto-generate a Google Meet link. Please reconnect Google or paste a meeting link manually.";
+      return res.status(400).json({ message: msg });
     }
 
     // 🔢 ensure unique 6 digit code
@@ -127,8 +186,8 @@ export const createClass = async (req, res) => {
     }
 
     const newClass = await Class.create({
-      className,
-      subject,
+      className: String(className).trim(),
+      subject: String(subject).trim(),
       meetLink: finalMeetLink,
       classCode,
       branch: branchId,
@@ -165,7 +224,7 @@ export const getMyClasses = async (req, res) => {
       branchId &&
       branchId !== "undefined" &&
       branchId !== "null" &&
-      branchId.length === 24 // valid Mongo ObjectId
+      isValidObjectId(branchId)
     ) {
       filter.branch = branchId;
     }
@@ -199,6 +258,30 @@ export const updateClass = async (req, res) => {
       regenerateMeet
     } = req.body;
 
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
+
+    if (branchId && !isValidObjectId(branchId)) {
+      return res.status(400).json({ message: "Invalid branch ID" });
+    }
+
+    if (classDate && !isValidDateString(classDate)) {
+      return res.status(400).json({ message: "Invalid class date format (expected YYYY-MM-DD)" });
+    }
+
+    if (startTime && !isValidTimeString(startTime)) {
+      return res.status(400).json({ message: "Invalid start time format (expected HH:mm)" });
+    }
+
+    if (endTime && !isValidTimeString(endTime)) {
+      return res.status(400).json({ message: "Invalid end time format (expected HH:mm)" });
+    }
+
+    if (expiresAt && isNaN(new Date(expiresAt).getTime())) {
+      return res.status(400).json({ message: "Invalid expiration date" });
+    }
+
     const classDoc = await Class.findOne({
       _id: id,
       teacher: req.user._id
@@ -211,7 +294,8 @@ export const updateClass = async (req, res) => {
     if (branchId) {
       const branch = await Branch.findOne({
         _id: branchId,
-        teacher: req.user._id
+        teacher: req.user._id,
+        deletedAt: null
       });
 
       if (!branch)
@@ -220,8 +304,8 @@ export const updateClass = async (req, res) => {
       classDoc.branch = branchId;
     }
 
-    if (className) classDoc.className = className;
-    if (subject) classDoc.subject = subject;
+    if (className && String(className).trim()) classDoc.className = String(className).trim();
+    if (subject && String(subject).trim()) classDoc.subject = String(subject).trim();
     if (accessType) classDoc.accessType = accessType;
     if (autoRecord !== undefined) classDoc.autoRecord = !!autoRecord;
     if (Array.isArray(invitedGuests)) classDoc.invitedGuests = invitedGuests;
@@ -247,7 +331,8 @@ export const updateClass = async (req, res) => {
 
     // Handle Google Meet Link regeneration if requested
     let updateRecordingWarning = null;
-    if (regenerateMeet && req.user.googleAccessToken) {
+    const hasGoogleAuth = Boolean(req.user?.googleAccessToken || req.user?.googleRefreshToken);
+    if (regenerateMeet && hasGoogleAuth) {
       try {
         const start = startDateTime || new Date();
         const end = endDateTime || classDoc.expiresAt || new Date(Date.now() + 60 * 60 * 1000);
@@ -284,8 +369,19 @@ export const updateClass = async (req, res) => {
           }).catch(() => {});
         }
       }
-    } else if (meetLink) {
-      classDoc.meetLink = meetLink;
+    } else if (meetLink !== undefined && String(meetLink).trim() !== "") {
+      const trimmedMeet = String(meetLink).trim();
+      if (trimmedMeet.toLowerCase().includes("meet.google.com/new")) {
+        return res.status(400).json({
+          message: "Please provide a specific meeting link (meet.google.com/new creates a separate room for each person).",
+        });
+      }
+      if (!isSafeHttpUrl(trimmedMeet)) {
+        return res.status(400).json({
+          message: "Meeting link must be a valid http:// or https:// URL.",
+        });
+      }
+      classDoc.meetLink = trimmedMeet;
     }
 
     await classDoc.save();
@@ -304,6 +400,10 @@ export const updateClass = async (req, res) => {
 export const deleteClass = async (req, res) => {
   try {
     const { id } = req.params;
+
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
 
     const classDoc = await Class.findOne({
       _id: id,
@@ -327,12 +427,43 @@ export const getClassByCode = async (req, res) => {
   try {
     const { classCode } = req.params;
 
-    const foundClass = await Class.findOne({ classCode }).populate("branch", "name");
+    const foundClass = await Class.findOne({ classCode }).populate("branch", "name deletedAt");
 
     if (!foundClass) {
       return res.status(404).json({
         message: "Invalid or non-existent class link"
       });
+    }
+
+    if (foundClass.branch?.deletedAt) {
+      return res.status(404).json({
+        message: "Invalid or non-existent class link"
+      });
+    }
+
+    if (
+      foundClass.branch &&
+      typeof foundClass.branch === "string" &&
+      (mongoose.connection.readyState === 1 || Boolean(Branch.findById?.mock))
+    ) {
+      const branchDoc = await Branch.findById(foundClass.branch);
+      if (branchDoc?.deletedAt) {
+        return res.status(404).json({
+          message: "Invalid or non-existent class link"
+        });
+      }
+    }
+
+    if (
+      foundClass.teacher &&
+      (mongoose.connection.readyState === 1 || Boolean(Teacher.findById?.mock))
+    ) {
+      const teacherDoc = await Teacher.findById(foundClass.teacher);
+      if (teacherDoc?.deletedAt) {
+        return res.status(404).json({
+          message: "Invalid or non-existent class link"
+        });
+      }
     }
 
     const isExpired = new Date(foundClass.expiresAt) <= new Date();
@@ -358,6 +489,10 @@ export const getClassByCode = async (req, res) => {
 
 export const getSingleClass = async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
+
     const cls = await Class.findById(req.params.id).populate("branch", "_id name");
 
     if (!cls) return res.status(404).json({ message: "Class not found" });

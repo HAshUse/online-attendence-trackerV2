@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import API from "../services/api";
+import Toast from "../components/Toast";
+import { isSafeHttpUrl, extractApiErrorMessage } from "../utils/dateTimeHelpers";
 import {
   ArrowLeft,
   ShieldCheck,
@@ -11,6 +13,8 @@ import {
   TrendingUp,
   Search,
   X,
+  AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -33,40 +37,62 @@ function AdminBranchView() {
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [activeTab, setActiveTab] = useState("overview"); // "overview" | "monthly" | "students" | "classes"
   const [selectedMonth, setSelectedMonth] = useState("");
   const [studentSearch, setStudentSearch] = useState("");
   const [selectedCollege, setSelectedCollege] = useState("ALL");
+  const [toast, setToast] = useState(null);
 
   // Read-only Class Modal
   const [classModalData, setClassModalData] = useState(null);
   const [classLoading, setClassLoading] = useState(false);
 
+  const showToast = useCallback((message, type = "info", title = "") => {
+    setToast({ message, type, title, id: Date.now() });
+  }, []);
+
+  const fetchBranch = useCallback(async () => {
+    if (!branchId) return;
+    try {
+      setLoading(true);
+      setLoadError("");
+      const q = selectedMonth ? `?month=${selectedMonth}` : "";
+      const res = await API.get(`/admin/branches/${branchId}/analytics${q}`);
+      setData(res.data);
+    } catch (err) {
+      if (err?.response?.status === 401 || err?.response?.status === 403) {
+        navigate("/admin/login");
+      } else {
+        setLoadError(extractApiErrorMessage(err, "Failed to load branch analytics."));
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [branchId, selectedMonth, navigate]);
+
   useEffect(() => {
-    const fetchBranch = async () => {
-      try {
-        setLoading(true);
-        const q = selectedMonth ? `?month=${selectedMonth}` : "";
-        const res = await API.get(`/admin/branches/${branchId}/analytics${q}`);
-        setData(res.data);
-      } catch (err) {
-        if (err?.response?.status === 401 || err?.response?.status === 403) {
-          navigate("/admin/login");
-        }
-      } finally {
-        setLoading(false);
+    fetchBranch();
+  }, [fetchBranch]);
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape" && (classLoading || classModalData)) {
+        setClassModalData(null);
       }
     };
-    if (branchId) fetchBranch();
-  }, [branchId, selectedMonth, navigate]);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [classLoading, classModalData]);
 
   const openClassDetails = async (classId) => {
     try {
       setClassLoading(true);
       const res = await API.get(`/admin/classes/${classId}`);
       setClassModalData(res.data);
-    } catch {
+    } catch (err) {
       setClassModalData(null);
+      showToast(extractApiErrorMessage(err, "Failed to load class roster."), "error", "Load Failed");
     } finally {
       setClassLoading(false);
     }
@@ -77,6 +103,43 @@ function AdminBranchView() {
       <div className="min-h-screen bg-[var(--bg)] flex flex-col items-center justify-center gap-3 text-[var(--subtext)] text-sm">
         <div className="w-8 h-8 border-3 border-[var(--border)] border-t-[var(--primary)] rounded-full animate-spin" />
         <span>Loading branch analytics...</span>
+      </div>
+    );
+  }
+
+  if (loadError && !data) {
+    return (
+      <div className="min-h-screen bg-[var(--bg)] flex items-center justify-center p-6">
+        <div
+          role="alert"
+          className="rounded-3xl border border-rose-500/25 bg-[var(--card)] p-8 text-center max-w-md w-full"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-400 flex items-center justify-center mx-auto mb-3">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <h2 className="text-base font-bold text-[var(--text-heading)] mb-1">
+            Unable to load branch
+          </h2>
+          <p className="text-xs sm:text-sm text-[var(--subtext)] mb-5">{loadError}</p>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate("/admin")}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--text)] text-xs sm:text-sm font-semibold cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Control Tower</span>
+            </button>
+            <button
+              type="button"
+              onClick={fetchBranch}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs sm:text-sm font-semibold cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Retry</span>
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -116,7 +179,7 @@ function AdminBranchView() {
             </span>
           </div>
           <div className="flex items-center gap-2">
-            {data.sheetUrl && (
+            {isSafeHttpUrl(data.sheetUrl) && (
               <a
                 href={data.sheetUrl}
                 target="_blank"
@@ -128,10 +191,11 @@ function AdminBranchView() {
               </a>
             )}
             <button
+              type="button"
               onClick={() => navigate("/admin")}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--border-focus)] cursor-pointer"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Back to Control Tower</span>
             </button>
           </div>
@@ -151,12 +215,14 @@ function AdminBranchView() {
           <div className="flex items-center gap-2">
             <input
               type="month"
+              aria-label="Filter by month"
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(e.target.value)}
               className="h-10 px-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs sm:text-sm text-[var(--text)]"
             />
             {selectedMonth && (
               <button
+                type="button"
                 onClick={() => setSelectedMonth("")}
                 className="h-10 px-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] text-xs font-semibold cursor-pointer"
               >
@@ -197,7 +263,7 @@ function AdminBranchView() {
         </div>
 
         {/* TABS */}
-        <div className="flex flex-wrap items-center gap-2 mb-6">
+        <div role="tablist" aria-label="Branch analytics sections" className="flex flex-wrap items-center gap-2 mb-6">
           {[
             { id: "overview", label: "Overview & Trends" },
             { id: "monthly", label: `Month-wise (${data.monthlyStats?.length || 0})` },
@@ -206,6 +272,9 @@ function AdminBranchView() {
           ].map((t) => (
             <button
               key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === t.id}
               onClick={() => setActiveTab(t.id)}
               className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
                 activeTab === t.id
@@ -235,6 +304,7 @@ function AdminBranchView() {
                       contentStyle={{
                         backgroundColor: "var(--card)",
                         borderColor: "var(--border)",
+                        color: "var(--text)",
                         borderRadius: "12px",
                         fontSize: "12px",
                       }}
@@ -266,7 +336,15 @@ function AdminBranchView() {
                         <Cell key={idx} fill={COLORS[idx % COLORS.length]} />
                       ))}
                     </Pie>
-                    <Tooltip />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "var(--card)",
+                        borderColor: "var(--border)",
+                        color: "var(--text)",
+                        borderRadius: "12px",
+                        fontSize: "12px",
+                      }}
+                    />
                   </PieChart>
                 </ResponsiveContainer>
               </div>
@@ -307,9 +385,10 @@ function AdminBranchView() {
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row gap-3">
               <div className="relative flex-1">
-                <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
                 <input
                   type="text"
+                  aria-label="Search student name, email, or college"
                   placeholder="Search student name, email, or college..."
                   value={studentSearch}
                   onChange={(e) => setStudentSearch(e.target.value)}
@@ -317,6 +396,7 @@ function AdminBranchView() {
                 />
               </div>
               <select
+                aria-label="Filter by college"
                 value={selectedCollege}
                 onChange={(e) => setSelectedCollege(e.target.value)}
                 className="h-10 px-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs sm:text-sm"
@@ -402,14 +482,14 @@ function AdminBranchView() {
                     </td>
                     <td className="px-4 py-3 font-bold">{c.attendanceCount}</td>
                     <td className="px-4 py-3">
-                      {c.recordingUrl ? (
+                      {isSafeHttpUrl(c.recordingUrl) ? (
                         <a
                           href={c.recordingUrl}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 text-xs font-semibold text-amber-400 hover:underline"
                         >
-                          <Video className="w-3.5 h-3.5" />
+                          <Video className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>Watch</span>
                         </a>
                       ) : (
@@ -418,6 +498,7 @@ function AdminBranchView() {
                     </td>
                     <td className="px-4 py-3">
                       <button
+                        type="button"
                         onClick={() => openClassDetails(c._id)}
                         className="text-xs font-semibold text-[var(--primary)] hover:underline cursor-pointer"
                       >
@@ -434,14 +515,24 @@ function AdminBranchView() {
 
       {/* READ-ONLY CLASS ATTENDANCE MODAL */}
       {(classLoading || classModalData) && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-class-modal-title"
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="fixed inset-0" onClick={() => setClassModalData(null)} />
           <div className="relative bg-[var(--card)] border border-[var(--border)] rounded-2xl p-6 max-w-3xl w-full max-h-[80vh] overflow-y-auto z-10 shadow-2xl">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-bold text-[var(--text-heading)]">
+              <h3
+                id="admin-class-modal-title"
+                className="text-base font-bold text-[var(--text-heading)]"
+              >
                 {classLoading ? "Loading class roster..." : `${classModalData?.classInfo?.className} — Attendance (${classModalData?.attendance?.length || 0})`}
               </h3>
               <button
+                type="button"
+                aria-label="Close modal"
                 onClick={() => setClassModalData(null)}
                 className="p-1 rounded-lg text-[var(--subtext)] hover:text-[var(--text)] cursor-pointer"
               >
@@ -477,6 +568,16 @@ function AdminBranchView() {
             )}
           </div>
         </div>
+      )}
+
+      {toast && (
+        <Toast
+          key={toast.id}
+          message={toast.message}
+          type={toast.type}
+          title={toast.title}
+          onClose={() => setToast(null)}
+        />
       )}
     </div>
   );

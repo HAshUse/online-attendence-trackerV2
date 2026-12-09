@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../services/api";
+import { extractApiErrorMessage } from "../utils/dateTimeHelpers";
 import {
   FolderPlus,
   Search,
@@ -12,8 +13,9 @@ import {
   Sparkles,
   BarChart3,
   Calendar,
-  Building2,
   X,
+  AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 import Toast from "../components/Toast";
 
@@ -30,6 +32,7 @@ const YEAR_OPTIONS = [
 function Branches() {
   const [branches, setBranches] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [menuOpenId, setMenuOpenId] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -49,25 +52,45 @@ function Branches() {
 
   const navigate = useNavigate();
 
-  const showToast = (message, type = "info", title = "") => {
+  const showToast = useCallback((message, type = "info", title = "") => {
     setToast({ message, type, title, id: Date.now() });
-  };
-
-  useEffect(() => {
-    fetchBranches();
   }, []);
 
-  const fetchBranches = async () => {
+  const fetchBranches = useCallback(async () => {
     try {
+      setLoading(true);
+      setLoadError("");
       const res = await API.get("/branches/my");
       setBranches(res.data);
     } catch (err) {
-      console.log(err);
-      showToast("Could not load your branches. Please refresh.", "error");
+      const msg = extractApiErrorMessage(err, "Could not load your branches. Please refresh.");
+      setLoadError(msg);
+      showToast(msg, "error");
     } finally {
       setLoading(false);
     }
-  };
+  }, [showToast]);
+
+  useEffect(() => {
+    fetchBranches();
+  }, [fetchBranches]);
+
+  const closeModal = useCallback(() => {
+    if (submitting) return;
+    setIsModalOpen(false);
+    setFormData({ name: "", year: "" });
+    setCustomYear("");
+    setModalError("");
+  }, [submitting]);
+
+  const closeEditModal = useCallback(() => {
+    if (editSubmitting) return;
+    setEditModalOpen(false);
+    setEditingBranch(null);
+    setEditFormData({ name: "", year: "" });
+    setEditCustomYear("");
+    setEditModalError("");
+  }, [editSubmitting]);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -90,21 +113,13 @@ function Branches() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isModalOpen, editModalOpen]);
+  }, [isModalOpen, editModalOpen, closeModal, closeEditModal]);
 
   const openModal = () => {
     setFormData({ name: "", year: "" });
     setCustomYear("");
     setModalError("");
     setIsModalOpen(true);
-  };
-
-  const closeModal = () => {
-    if (submitting) return;
-    setIsModalOpen(false);
-    setFormData({ name: "", year: "" });
-    setCustomYear("");
-    setModalError("");
   };
 
   const openEditModal = (branch, e) => {
@@ -119,15 +134,6 @@ function Branches() {
     setEditCustomYear(isPredefined ? "" : branch.year || "");
     setEditModalError("");
     setEditModalOpen(true);
-  };
-
-  const closeEditModal = () => {
-    if (editSubmitting) return;
-    setEditModalOpen(false);
-    setEditingBranch(null);
-    setEditFormData({ name: "", year: "" });
-    setEditCustomYear("");
-    setEditModalError("");
   };
 
   const handleSubmit = async (e) => {
@@ -157,7 +163,7 @@ function Branches() {
       showToast(`Branch "${branchName}" created!`, "success", "Branch Created");
     } catch (err) {
       setModalError(
-        err.response?.data?.message || err.message || "Failed to create branch."
+        extractApiErrorMessage(err, "Failed to create branch.")
       );
     } finally {
       setSubmitting(false);
@@ -195,7 +201,7 @@ function Branches() {
       showToast("Branch updated successfully!", "success", "Saved");
     } catch (err) {
       setEditModalError(
-        err.response?.data?.message || err.message || "Failed to update branch."
+        extractApiErrorMessage(err, "Failed to update branch.")
       );
     } finally {
       setEditSubmitting(false);
@@ -215,7 +221,7 @@ function Branches() {
       setBranches((prev) => prev.filter((b) => b._id !== branchId));
       showToast(`Branch "${branchName}" deleted.`, "info", "Branch Removed");
     } catch (err) {
-      showToast(err.response?.data?.message || "Failed to delete branch.", "error");
+      showToast(extractApiErrorMessage(err, "Failed to delete branch."), "error");
     }
   };
 
@@ -230,7 +236,7 @@ function Branches() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--primary-light)] border border-[var(--primary)]/20 text-[var(--primary)] text-xs font-semibold mb-2">
-              <Sparkles className="w-3.5 h-3.5" />
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Academic Workspace</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[var(--text-heading)] tracking-tight">
@@ -243,10 +249,11 @@ function Branches() {
 
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={openModal}
               className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs sm:text-sm font-semibold shadow-md shadow-indigo-500/20 hover:-translate-y-0.5 active:scale-95 transition-all cursor-pointer"
             >
-              <FolderPlus className="w-4 h-4" />
+              <FolderPlus className="w-4 h-4" aria-hidden="true" />
               <span>New Branch</span>
             </button>
           </div>
@@ -255,9 +262,13 @@ function Branches() {
         {/* SEARCH & FILTERS BAR */}
         <div className="flex items-center gap-3 p-3 rounded-2xl bg-[var(--card)] border border-[var(--border)] shadow-xs mb-8 transition-colors">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
+            <Search
+              className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
+              aria-hidden="true"
+            />
             <input
               type="text"
+              aria-label="Search branches by title"
               placeholder="Search branches by title..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -275,6 +286,27 @@ function Branches() {
             <div className="w-8 h-8 border-3 border-[var(--border)] border-t-[var(--primary)] rounded-full animate-spin" />
             <span>Loading branches...</span>
           </div>
+        ) : loadError && branches.length === 0 ? (
+          <div
+            role="alert"
+            className="rounded-3xl border border-rose-500/25 bg-[var(--card)] p-10 text-center max-w-md mx-auto"
+          >
+            <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-400 flex items-center justify-center mx-auto mb-3">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-bold text-[var(--text)] mb-1">
+              Failed to load branches
+            </h3>
+            <p className="text-xs sm:text-sm text-[var(--subtext)] mb-5">{loadError}</p>
+            <button
+              type="button"
+              onClick={fetchBranches}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs sm:text-sm font-semibold cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Retry</span>
+            </button>
+          </div>
         ) : filteredBranches.length === 0 ? (
           <div className="rounded-3xl border border-dashed border-[var(--border)] bg-[var(--card)]/50 p-12 text-center">
             <div className="w-14 h-14 rounded-2xl bg-[var(--primary-light)] text-[var(--primary)] flex items-center justify-center mx-auto mb-4">
@@ -290,6 +322,7 @@ function Branches() {
             </p>
             {searchTerm ? (
               <button
+                type="button"
                 onClick={() => setSearchTerm("")}
                 className="px-4 py-2 text-xs font-semibold rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] hover:bg-[var(--card-hover)] cursor-pointer"
               >
@@ -297,6 +330,7 @@ function Branches() {
               </button>
             ) : (
               <button
+                type="button"
                 onClick={openModal}
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs sm:text-sm font-semibold shadow-md shadow-indigo-500/25 cursor-pointer"
               >
@@ -309,7 +343,16 @@ function Branches() {
             {filteredBranches.map((branch) => (
               <div
                 key={branch._id}
+                role="button"
+                tabIndex={0}
                 onClick={() => navigate(`/dashboard/${branch._id}`)}
+                onKeyDown={(e) => {
+                  if (e.target.closest(".card-menu-wrapper, button, a")) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    navigate(`/dashboard/${branch._id}`);
+                  }
+                }}
                 className="group relative rounded-2xl border border-[var(--border)] bg-[var(--card)] hover:border-[var(--border-focus)] p-5 sm:p-6 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] transition-all duration-200 cursor-pointer flex flex-col justify-between hover:-translate-y-0.5"
               >
                 {/* TOP ROW */}
@@ -325,6 +368,10 @@ function Branches() {
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
+                        type="button"
+                        aria-label={`Options for ${branch.name}`}
+                        aria-expanded={menuOpenId === branch._id}
+                        aria-haspopup="menu"
                         onClick={() =>
                           setMenuOpenId(menuOpenId === branch._id ? null : branch._id)
                         }
@@ -335,8 +382,13 @@ function Branches() {
                       </button>
 
                       {menuOpenId === branch._id && (
-                        <div className="absolute right-0 top-9 w-36 rounded-xl border border-[var(--border)] bg-[var(--card)]/95 backdrop-blur-xl shadow-xl p-1 z-30 animate-[dropdownIn_0.15s_ease-out]">
+                        <div
+                          role="menu"
+                          className="absolute right-0 top-9 w-36 rounded-xl border border-[var(--border)] bg-[var(--card)]/95 backdrop-blur-xl shadow-xl p-1 z-30 animate-[dropdownIn_0.15s_ease-out]"
+                        >
                           <button
+                            type="button"
+                            role="menuitem"
                             onClick={(e) => openEditModal(branch, e)}
                             className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-semibold rounded-lg text-[var(--text)] hover:bg-[var(--bg-secondary)] transition-colors cursor-pointer"
                           >
@@ -344,6 +396,8 @@ function Branches() {
                             <span>Rename</span>
                           </button>
                           <button
+                            type="button"
+                            role="menuitem"
                             onClick={(e) => handleDelete(branch._id, branch.name, e)}
                             className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-semibold rounded-lg text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                           >
@@ -360,7 +414,7 @@ function Branches() {
                   </h3>
 
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--subtext)] text-[11px] font-semibold mt-2 select-none">
-                    <Calendar className="w-3 h-3" />
+                    <Calendar className="w-3 h-3" aria-hidden="true" />
                     <span>{branch.year || "Academic Batch"}</span>
                   </div>
                 </div>
@@ -368,9 +422,9 @@ function Branches() {
                 {/* BOTTOM ACTION BAR */}
                 <div className="pt-5 mt-5 border-t border-[var(--border)] flex items-center justify-between text-xs font-semibold text-[var(--subtext)] group-hover:text-[var(--primary)] transition-colors">
                   <span className="inline-flex items-center gap-1">
-                    <BarChart3 className="w-3.5 h-3.5" /> View Classes & Analytics
+                    <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" /> View Classes & Analytics
                   </span>
-                  <ArrowRight className="w-4 h-4 transform group-hover:translate-x-1 transition-transform" />
+                  <ArrowRight className="w-4 h-4 transform group-hover:translate-x-1 transition-transform" aria-hidden="true" />
                 </div>
               </div>
             ))}
@@ -380,19 +434,29 @@ function Branches() {
 
       {/* CREATE BRANCH MODAL */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-[fadeIn_0.15s_ease-out]">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-branch-title"
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-[fadeIn_0.15s_ease-out]"
+        >
           <div className="fixed inset-0" onClick={closeModal} />
           <div className="relative bg-[var(--card)] border border-[var(--border)] rounded-2xl p-6 sm:p-7 shadow-2xl max-w-md w-full z-10 transition-colors">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-[var(--primary-light)] text-[var(--primary)] flex items-center justify-center">
-                  <FolderPlus className="w-4 h-4" />
+                  <FolderPlus className="w-4 h-4" aria-hidden="true" />
                 </div>
-                <h3 className="text-base sm:text-lg font-bold text-[var(--text-heading)]">
+                <h3
+                  id="create-branch-title"
+                  className="text-base sm:text-lg font-bold text-[var(--text-heading)]"
+                >
                   Create New Branch
                 </h3>
               </div>
               <button
+                type="button"
+                aria-label="Close modal"
                 onClick={closeModal}
                 className="text-[var(--subtext)] hover:text-[var(--text)] p-1 rounded-lg cursor-pointer"
               >
@@ -401,17 +465,24 @@ function Branches() {
             </div>
 
             {modalError && (
-              <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-400 text-xs">
+              <div
+                role="alert"
+                className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-400 text-xs"
+              >
                 {modalError}
               </div>
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5">
+                <label
+                  htmlFor="create-branch-name"
+                  className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5"
+                >
                   Branch / Department Name
                 </label>
                 <input
+                  id="create-branch-name"
                   type="text"
                   placeholder="e.g. Computer Science Engineering"
                   value={formData.name}
@@ -422,10 +493,14 @@ function Branches() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5">
+                <label
+                  htmlFor="create-branch-year"
+                  className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5"
+                >
                   Academic Year / Batch
                 </label>
                 <select
+                  id="create-branch-year"
                   value={formData.year}
                   onChange={(e) => setFormData({ ...formData, year: e.target.value })}
                   className="w-full h-10 px-3.5 text-xs sm:text-sm bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl text-[var(--text)] focus:outline-none focus:border-[var(--border-focus)] transition-colors cursor-pointer"
@@ -442,10 +517,14 @@ function Branches() {
 
               {formData.year === "other" && (
                 <div className="animate-[fadeIn_0.15s_ease-out]">
-                  <label className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5">
+                  <label
+                    htmlFor="create-branch-custom-year"
+                    className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5"
+                  >
                     Custom Academic Year
                   </label>
                   <input
+                    id="create-branch-custom-year"
                     type="text"
                     placeholder="e.g. 2026 - 2030 or Fall 2026"
                     value={customYear}
@@ -479,19 +558,29 @@ function Branches() {
 
       {/* EDIT BRANCH MODAL */}
       {editModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-[fadeIn_0.15s_ease-out]">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-branch-title"
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-[fadeIn_0.15s_ease-out]"
+        >
           <div className="fixed inset-0" onClick={closeEditModal} />
           <div className="relative bg-[var(--card)] border border-[var(--border)] rounded-2xl p-6 sm:p-7 shadow-2xl max-w-md w-full z-10 transition-colors">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center">
-                  <Edit2 className="w-4 h-4" />
+                  <Edit2 className="w-4 h-4" aria-hidden="true" />
                 </div>
-                <h3 className="text-base sm:text-lg font-bold text-[var(--text-heading)]">
+                <h3
+                  id="edit-branch-title"
+                  className="text-base sm:text-lg font-bold text-[var(--text-heading)]"
+                >
                   Edit Branch
                 </h3>
               </div>
               <button
+                type="button"
+                aria-label="Close modal"
                 onClick={closeEditModal}
                 className="text-[var(--subtext)] hover:text-[var(--text)] p-1 rounded-lg cursor-pointer"
               >
@@ -500,17 +589,24 @@ function Branches() {
             </div>
 
             {editModalError && (
-              <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-400 text-xs">
+              <div
+                role="alert"
+                className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-400 text-xs"
+              >
                 {editModalError}
               </div>
             )}
 
             <form onSubmit={handleEditSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5">
+                <label
+                  htmlFor="edit-branch-name"
+                  className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5"
+                >
                   Branch Name
                 </label>
                 <input
+                  id="edit-branch-name"
                   type="text"
                   value={editFormData.name}
                   onChange={(e) => setEditFormData({ ...editFormData, name: e.target.value })}
@@ -519,10 +615,14 @@ function Branches() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5">
+                <label
+                  htmlFor="edit-branch-year"
+                  className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5"
+                >
                   Academic Year / Batch
                 </label>
                 <select
+                  id="edit-branch-year"
                   value={editFormData.year}
                   onChange={(e) => setEditFormData({ ...editFormData, year: e.target.value })}
                   className="w-full h-10 px-3.5 text-xs sm:text-sm bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl text-[var(--text)] focus:outline-none focus:border-[var(--border-focus)] transition-colors cursor-pointer"
@@ -538,10 +638,14 @@ function Branches() {
 
               {editFormData.year === "other" && (
                 <div className="animate-[fadeIn_0.15s_ease-out]">
-                  <label className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5">
+                  <label
+                    htmlFor="edit-branch-custom-year"
+                    className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5"
+                  >
                     Custom Year
                   </label>
                   <input
+                    id="edit-branch-custom-year"
                     type="text"
                     value={editCustomYear}
                     onChange={(e) => setEditCustomYear(e.target.value)}

@@ -56,8 +56,12 @@ export const ruleBasedClean = (records = [], requirements = "") => {
       email: (student.email || "").toLowerCase().trim(),
       college: cleanCollege,
       group: cleanGroup,
-      joinedAt: r.joinedAt ? new Date(r.joinedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "-",
-      leftAt: r.leftAt ? new Date(r.leftAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "-",
+      joinedAt: r.joinedAt
+        ? new Date(r.joinedAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })
+        : "-",
+      leftAt: r.leftAt
+        ? new Date(r.leftAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })
+        : "-",
       durationMins: duration,
       status: r.status || "Attended",
       engagement,
@@ -90,8 +94,8 @@ export const cleanAttendanceWithLLM = async ({ records = [], requirements = "", 
     email: r.student?.email || "",
     college: r.student?.college || "",
     group: r.student?.group || "",
-    joinedAt: r.joinedAt ? new Date(r.joinedAt).toLocaleTimeString() : "-",
-    leftAt: r.leftAt ? new Date(r.leftAt).toLocaleTimeString() : "-",
+    joinedAt: r.joinedAt ? new Date(r.joinedAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" }) : "-",
+    leftAt: r.leftAt ? new Date(r.leftAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" }) : "-",
     durationMins: r.durationMins || 0,
     exitStatus: r.exitStatus || "",
     status: r.status || "Attended",
@@ -129,8 +133,7 @@ Respond with STRICT JSON only matching this schema:
   ]
 }`;
 
-  // Resilient model cascade: try fast active models first
-  const models = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-2.5-flash"];
+  const models = ["gemini-2.5-flash"];
 
   for (const model of models) {
     try {
@@ -157,9 +160,27 @@ Respond with STRICT JSON only matching this schema:
       if (!rawText) continue;
 
       const parsed = JSON.parse(rawText);
+      const isValidStructure =
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        typeof parsed.summary === "string" &&
+        Array.isArray(parsed.records) &&
+        parsed.records.every(
+          (item) =>
+            item &&
+            typeof item === "object" &&
+            !Array.isArray(item) &&
+            (typeof item.fullName === "string" || typeof item.email === "string")
+        );
+
+      if (!isValidStructure) {
+        continue;
+      }
+
       return {
         summary: parsed.summary || "Attendance records successfully cleaned and formatted.",
-        records: parsed.records || [],
+        records: parsed.records,
         engine: `Gemini AI (${model})`,
       };
     } catch (err) {

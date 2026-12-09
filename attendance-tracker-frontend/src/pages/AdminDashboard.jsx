@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../services/api";
+import Toast from "../components/Toast";
+import { isSafeHttpUrl, extractApiErrorMessage } from "../utils/dateTimeHelpers";
 import {
   ShieldCheck,
   Users,
@@ -17,6 +19,8 @@ import {
   Calendar,
   Trash2,
   RotateCcw,
+  AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -31,6 +35,7 @@ import {
 function AdminDashboard() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [activeTab, setActiveTab] = useState("overview"); // "overview" | "branches" | "recycle"
   const [selectedFacilitator, setSelectedFacilitator] = useState("");
   const [selectedMonth, setSelectedMonth] = useState("");
@@ -38,11 +43,18 @@ function AdminDashboard() {
   const [deletingFacilitatorId, setDeletingFacilitatorId] = useState(null);
   const [recycleItems, setRecycleItems] = useState([]);
   const [recycleLoading, setRecycleLoading] = useState(false);
+  const [recycleError, setRecycleError] = useState("");
+  const [toast, setToast] = useState(null);
   const navigate = useNavigate();
 
-  const fetchOverview = async (facId = selectedFacilitator, month = selectedMonth) => {
+  const showToast = useCallback((message, type = "info", title = "") => {
+    setToast({ message, type, title, id: Date.now() });
+  }, []);
+
+  const fetchOverview = useCallback(async (facId, month) => {
     try {
       setLoading(true);
+      setLoadError("");
       const params = new URLSearchParams();
       if (facId) params.append("facilitatorId", facId);
       if (month) params.append("month", month);
@@ -52,37 +64,42 @@ function AdminDashboard() {
     } catch (err) {
       if (err?.response?.status === 401 || err?.response?.status === 403) {
         navigate("/admin/login");
+      } else {
+        setLoadError(extractApiErrorMessage(err, "Failed to load Admin Control Tower overview."));
       }
     } finally {
       setLoading(false);
     }
-  };
+  }, [navigate]);
 
   useEffect(() => {
     fetchOverview(selectedFacilitator, selectedMonth);
-  }, [selectedFacilitator, selectedMonth]);
+  }, [selectedFacilitator, selectedMonth, fetchOverview]);
 
   const handleLogout = () => {
     localStorage.removeItem("adminToken");
     localStorage.removeItem("adminUser");
+    window.dispatchEvent(new Event("adminAuthChange"));
     navigate("/admin/login");
   };
 
-  const fetchRecycleBin = async () => {
+  const fetchRecycleBin = useCallback(async () => {
     try {
       setRecycleLoading(true);
+      setRecycleError("");
       const res = await API.get("/admin/recycle-bin");
       setRecycleItems(res.data?.items || []);
-    } catch {
+    } catch (err) {
       setRecycleItems([]);
+      setRecycleError(extractApiErrorMessage(err, "Failed to load recycle bin items."));
     } finally {
       setRecycleLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (activeTab === "recycle") fetchRecycleBin();
-  }, [activeTab]);
+  }, [activeTab, fetchRecycleBin]);
 
   const handleDeleteFacilitator = async (f) => {
     const ok = window.confirm(
@@ -93,10 +110,16 @@ function AdminDashboard() {
     try {
       setDeletingFacilitatorId(f._id);
       await API.delete(`/admin/facilitators/${f._id}`);
+      const nextFac = selectedFacilitator === f._id ? "" : selectedFacilitator;
       if (selectedFacilitator === f._id) setSelectedFacilitator("");
-      await fetchOverview(selectedFacilitator === f._id ? "" : selectedFacilitator, selectedMonth);
+      await fetchOverview(nextFac, selectedMonth);
+      showToast(`Moved "${f.name}" to the Recycle Bin.`, "info", "Moved to Recycle Bin");
     } catch (err) {
-      alert(err?.response?.data?.message || "Failed to move facilitator to recycle bin.");
+      showToast(
+        extractApiErrorMessage(err, "Failed to move facilitator to recycle bin."),
+        "error",
+        "Action Failed"
+      );
     } finally {
       setDeletingFacilitatorId(null);
     }
@@ -106,9 +129,10 @@ function AdminDashboard() {
     try {
       setDeletingFacilitatorId(item._id);
       await API.post(`/admin/recycle-bin/${item._id}/restore`);
-      await Promise.all([fetchRecycleBin(), fetchOverview()]);
+      await Promise.all([fetchRecycleBin(), fetchOverview(selectedFacilitator, selectedMonth)]);
+      showToast(`Restored "${item.name}" and their branches.`, "success", "Restored");
     } catch (err) {
-      alert(err?.response?.data?.message || "Failed to restore facilitator.");
+      showToast(extractApiErrorMessage(err, "Failed to restore facilitator."), "error", "Restore Failed");
     } finally {
       setDeletingFacilitatorId(null);
     }
@@ -123,9 +147,14 @@ function AdminDashboard() {
     try {
       setDeletingFacilitatorId(item._id);
       await API.delete(`/admin/recycle-bin/${item._id}`);
-      await Promise.all([fetchRecycleBin(), fetchOverview()]);
+      await Promise.all([fetchRecycleBin(), fetchOverview(selectedFacilitator, selectedMonth)]);
+      showToast(`Permanently deleted "${item.name}".`, "info", "Deleted Forever");
     } catch (err) {
-      alert(err?.response?.data?.message || "Failed to permanently delete facilitator.");
+      showToast(
+        extractApiErrorMessage(err, "Failed to permanently delete facilitator."),
+        "error",
+        "Delete Failed"
+      );
     } finally {
       setDeletingFacilitatorId(null);
     }
@@ -155,6 +184,42 @@ function AdminDashboard() {
     );
   }
 
+  if (loadError && !data) {
+    return (
+      <div className="min-h-screen bg-[var(--bg)] flex items-center justify-center p-6">
+        <div
+          role="alert"
+          className="rounded-3xl border border-rose-500/25 bg-[var(--card)] p-8 text-center max-w-md w-full"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-400 flex items-center justify-center mx-auto mb-3">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <h2 className="text-base font-bold text-[var(--text-heading)] mb-1">
+            Failed to load Control Tower
+          </h2>
+          <p className="text-xs sm:text-sm text-[var(--subtext)] mb-5">{loadError}</p>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="px-4 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--text)] text-xs sm:text-sm font-semibold cursor-pointer"
+            >
+              Sign Out
+            </button>
+            <button
+              type="button"
+              onClick={() => fetchOverview(selectedFacilitator, selectedMonth)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs sm:text-sm font-semibold cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Retry</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[var(--bg)] px-4 py-8 sm:px-6 md:px-10 text-[var(--text)] transition-colors duration-200">
       <div className="max-w-7xl mx-auto">
@@ -176,6 +241,7 @@ function AdminDashboard() {
           {/* GLOBAL FILTERS & LOGOUT */}
           <div className="flex flex-wrap items-center gap-2.5">
             <select
+              aria-label="Filter by facilitator"
               value={selectedFacilitator}
               onChange={(e) => setSelectedFacilitator(e.target.value)}
               className="h-10 px-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs sm:text-sm text-[var(--text)] focus:outline-none focus:border-[var(--border-focus)] cursor-pointer"
@@ -190,6 +256,7 @@ function AdminDashboard() {
 
             <input
               type="month"
+              aria-label="Filter by month"
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(e.target.value)}
               className="h-10 px-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs sm:text-sm text-[var(--text)] focus:outline-none focus:border-[var(--border-focus)] cursor-pointer"
@@ -280,8 +347,11 @@ function AdminDashboard() {
         </div>
 
         {/* NAVIGATION TABS */}
-        <div className="flex items-center gap-2 mb-6">
+        <div role="tablist" aria-label="Admin sections" className="flex items-center gap-2 mb-6 flex-wrap">
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "overview"}
             onClick={() => setActiveTab("overview")}
             className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
               activeTab === "overview"
@@ -292,6 +362,9 @@ function AdminDashboard() {
             Overview & Facilitators ({facilitators.length})
           </button>
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "branches"}
             onClick={() => setActiveTab("branches")}
             className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
               activeTab === "branches"
@@ -302,6 +375,9 @@ function AdminDashboard() {
             All Branches Explorer ({branches.length})
           </button>
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "recycle"}
             onClick={() => setActiveTab("recycle")}
             className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
               activeTab === "recycle"
@@ -309,7 +385,7 @@ function AdminDashboard() {
                 : "bg-[var(--card)] border border-[var(--border)] text-[var(--subtext)] hover:text-[var(--text)]"
             }`}
           >
-            <Trash2 className="w-3.5 h-3.5" />
+            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Recycle Bin ({kpis.recycleBinCount || 0})</span>
           </button>
         </div>
@@ -344,6 +420,7 @@ function AdminDashboard() {
                           contentStyle={{
                             backgroundColor: "var(--card)",
                             borderColor: "var(--border)",
+                            color: "var(--text)",
                             borderRadius: "12px",
                             fontSize: "12px",
                           }}
@@ -370,7 +447,15 @@ function AdminDashboard() {
                   {branches.slice(0, 8).map((b) => (
                     <div
                       key={b._id}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => navigate(`/admin/branches/${b._id}`)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          navigate(`/admin/branches/${b._id}`);
+                        }
+                      }}
                       className="p-2.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] hover:border-[var(--border-focus)] cursor-pointer transition-colors"
                     >
                       <div className="flex items-center justify-between text-xs font-bold text-[var(--text)] mb-1">
@@ -451,6 +536,8 @@ function AdminDashboard() {
                               <ArrowRight className="w-3.5 h-3.5" />
                             </button>
                             <button
+                              type="button"
+                              aria-label={`Move ${f.name} to Recycle Bin`}
                               onClick={() => handleDeleteFacilitator(f)}
                               disabled={deletingFacilitatorId === f._id}
                               className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
@@ -473,9 +560,10 @@ function AdminDashboard() {
         {activeTab === "branches" && (
           <div className="space-y-5">
             <div className="relative">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
               <input
                 type="text"
+                aria-label="Search branches by name, facilitator, or year"
                 placeholder="Search branches by name, facilitator, or year..."
                 value={branchSearch}
                 onChange={(e) => setBranchSearch(e.target.value)}
@@ -500,7 +588,7 @@ function AdminDashboard() {
                           <Users className="w-3 h-3" />
                           <span>{b.facilitator?.name || "Facilitator"}</span>
                         </span>
-                        {b.sheetUrl && (
+                        {isSafeHttpUrl(b.sheetUrl) && (
                           <a
                             href={b.sheetUrl}
                             target="_blank"
@@ -582,6 +670,21 @@ function AdminDashboard() {
               <div className="py-10 text-center text-xs text-[var(--subtext)]">
                 Loading recycle bin...
               </div>
+            ) : recycleError ? (
+              <div
+                role="alert"
+                className="py-8 px-4 text-center text-xs text-rose-400 border border-rose-500/25 rounded-xl bg-rose-500/5"
+              >
+                <p className="mb-3">{recycleError}</p>
+                <button
+                  type="button"
+                  onClick={fetchRecycleBin}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--primary)] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Retry</span>
+                </button>
+              </div>
             ) : recycleItems.length === 0 ? (
               <div className="py-10 text-center text-xs text-[var(--subtext)] border border-dashed border-[var(--border)] rounded-xl">
                 Recycle bin is empty.
@@ -646,6 +749,16 @@ function AdminDashboard() {
           </div>
         )}
       </div>
+
+      {toast && (
+        <Toast
+          key={toast.id}
+          message={toast.message}
+          type={toast.type}
+          title={toast.title}
+          onClose={() => setToast(null)}
+        />
+      )}
     </div>
   );
 }

@@ -10,6 +10,8 @@ import {
   exportOverallAttendanceToSheet,
 } from "../services/googleSheets.js";
 import { handleGoogleApiError } from "./attendanceController.js";
+import { getISTDateKey } from "./classController.js";
+import { isValidObjectId, sanitizeSpreadsheetCell } from "../utils/validation.js";
 import XLSX from "xlsx";
 
 const sendExcelBuffer = (res, workbook, sheetName, filename) => {
@@ -24,6 +26,10 @@ export const exportAttendance = async (req, res) => {
     const { classId } = req.params;
     const { college } = req.query;
 
+    if (!isValidObjectId(classId)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
+
     const classDoc = await Class.findOne({ _id: classId, teacher: req.user._id });
     if (!classDoc) {
       return res.status(404).json({ message: "Class not found or unauthorized" });
@@ -33,9 +39,11 @@ export const exportAttendance = async (req, res) => {
       .populate("student", "fullName email group college")
       .sort({ createdAt: 1 });
 
+    attendance = attendance.filter((record) => Boolean(record.student));
+
     if (college) {
       attendance = attendance.filter(
-        (record) => record.student && record.student.college === college
+        (record) => record.student.college === college
       );
     }
 
@@ -45,13 +53,13 @@ export const exportAttendance = async (req, res) => {
 
     const data = attendance.map((record, index) => ({
       SNo: index + 1,
-      FullName: record.student.fullName,
-      Email: record.student.email,
-      Group: record.student.group,
-      College: record.student.college,
-      Date: record.createdAt.toLocaleDateString(),
-      Time: record.createdAt.toLocaleTimeString(),
-      LeftCallAt: record.leftAt ? new Date(record.leftAt).toLocaleTimeString() : "-",
+      FullName: sanitizeSpreadsheetCell(record.student.fullName),
+      Email: sanitizeSpreadsheetCell(record.student.email),
+      Group: sanitizeSpreadsheetCell(record.student.group),
+      College: sanitizeSpreadsheetCell(record.student.college),
+      Date: record.createdAt.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" }),
+      Time: record.createdAt.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" }),
+      LeftCallAt: record.leftAt ? new Date(record.leftAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" }) : "-",
       DurationMins: record.durationMins || 0,
       ExitStatus: record.exitStatus || "unknown",
     }));
@@ -71,13 +79,17 @@ export const exportClassToGoogleSheet = async (req, res) => {
   try {
     const { classId } = req.params;
 
+    if (!isValidObjectId(classId)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
+
     const classDoc = await Class.findOne({ _id: classId, teacher: req.user._id }).populate("branch");
     if (!classDoc) {
       return res.status(404).json({ message: "Class not found or unauthorized" });
     }
 
     const teacher = await Teacher.findById(req.user._id);
-    if (!teacher || !teacher.googleAccessToken) {
+    if (!teacher || (!teacher.googleAccessToken && !teacher.googleRefreshToken)) {
       return res.status(400).json({
         message: "Please connect your Google Account first from the top-right profile menu to export to Google Sheets.",
       });
@@ -126,7 +138,7 @@ const buildBranchMatrixRegister = async (
 
   if (selectedMonth) {
     branchClasses = branchClasses.filter((cls) => {
-      const d = cls.classDate || (cls.createdAt ? cls.createdAt.toISOString().slice(0, 10) : "");
+      const d = cls.classDate || getISTDateKey(cls.createdAt);
       return d.startsWith(selectedMonth);
     });
   }
@@ -145,13 +157,9 @@ const buildBranchMatrixRegister = async (
   }
 
   const classHeaders = branchClasses.map((cls, idx) => {
-    const dateStr = cls.classDate
-      ? cls.classDate
-      : cls.createdAt
-      ? cls.createdAt.toISOString().split("T")[0]
-      : new Date().toISOString().split("T")[0];
+    const dateStr = cls.classDate || getISTDateKey(cls.createdAt) || getISTDateKey(new Date());
     const className = cls.className || `Class ${idx + 1}`;
-    return `${dateStr} (${className})`;
+    return sanitizeSpreadsheetCell(`${dateStr} (${className})`);
   });
 
   const attendanceRecords = await Attendance.find({
@@ -218,9 +226,9 @@ const buildBranchMatrixRegister = async (
 
     matrixRows.push([
       idx + 1,
-      student.fullName,
-      student.group,
-      student.college,
+      sanitizeSpreadsheetCell(student.fullName),
+      sanitizeSpreadsheetCell(student.group),
+      sanitizeSpreadsheetCell(student.college),
       ...statusCells,
       presentCount,
       absentCount,
@@ -238,8 +246,15 @@ export const exportOverallAttendanceExcel = async (req, res) => {
     const selectedCollege = req.query.college;
     const selectedMonth = req.query.month;
 
-    const branch = await Branch.findOne({ _id: branchId, teacher: teacherId });
-    const branchName = branch?.name || "branch";
+    if (!isValidObjectId(branchId)) {
+      return res.status(400).json({ message: "Invalid branch ID" });
+    }
+
+    const branch = await Branch.findOne({ _id: branchId, teacher: teacherId, deletedAt: null });
+    if (!branch) {
+      return res.status(404).json({ message: "Branch not found" });
+    }
+    const branchName = branch.name || "branch";
 
     const { matrixRows, totalClasses } = await buildBranchMatrixRegister(
       teacherId,
@@ -256,9 +271,9 @@ export const exportOverallAttendanceExcel = async (req, res) => {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Attendance Register");
 
-    const parts = [branchName.replace(/\s+/g, "_")];
-    if (selectedCollege) parts.push(selectedCollege.replace(/\s+/g, "_"));
-    if (selectedMonth) parts.push(selectedMonth);
+    const parts = [branchName.replace(/[^a-z0-9_-]/gi, "_")];
+    if (selectedCollege) parts.push(String(selectedCollege).replace(/[^a-z0-9_-]/gi, "_"));
+    if (selectedMonth) parts.push(String(selectedMonth).replace(/[^a-z0-9_-]/gi, "_"));
     parts.push("attendance.xlsx");
 
     return sendExcelBuffer(res, workbook, "Attendance Register", parts.join("_"));
@@ -274,14 +289,18 @@ export const exportOverallToGoogleSheet = async (req, res) => {
     const { branchId } = req.params;
     const selectedMonth = req.body?.month || req.query?.month;
 
+    if (!isValidObjectId(branchId)) {
+      return res.status(400).json({ message: "Invalid branch ID" });
+    }
+
     const teacher = await Teacher.findById(teacherId);
-    if (!teacher || !teacher.googleAccessToken) {
+    if (!teacher || (!teacher.googleAccessToken && !teacher.googleRefreshToken)) {
       return res.status(400).json({
         message: "Please connect your Google Account first to export to Google Sheets.",
       });
     }
 
-    const branch = await Branch.findOne({ _id: branchId, teacher: teacherId });
+    const branch = await Branch.findOne({ _id: branchId, teacher: teacherId, deletedAt: null });
     if (!branch) {
       return res.status(404).json({ message: "Branch not found" });
     }
@@ -309,9 +328,10 @@ export const exportOverallToGoogleSheet = async (req, res) => {
     let title = branch.name;
     if (selectedMonth) {
       const [year, month] = selectedMonth.split("-");
-      const monthLabel = new Date(Number(year), Number(month) - 1, 1).toLocaleDateString("en-IN", {
+      const monthLabel = new Date(Date.UTC(Number(year), Number(month) - 1, 1)).toLocaleDateString("en-IN", {
         month: "long",
         year: "numeric",
+        timeZone: "UTC",
       });
       title += ` (${monthLabel})`;
     }
@@ -332,14 +352,18 @@ export const syncBranchRecordingsToGoogleSheet = async (req, res) => {
     const teacherId = req.user._id;
     const { branchId } = req.params;
 
+    if (!isValidObjectId(branchId)) {
+      return res.status(400).json({ message: "Invalid branch ID" });
+    }
+
     const teacher = await Teacher.findById(teacherId);
-    if (!teacher || !teacher.googleAccessToken) {
+    if (!teacher || (!teacher.googleAccessToken && !teacher.googleRefreshToken)) {
       return res.status(400).json({
         message: "Please connect your Google Account first to sync with Google Sheets.",
       });
     }
 
-    const branch = await Branch.findOne({ _id: branchId, teacher: teacherId });
+    const branch = await Branch.findOne({ _id: branchId, teacher: teacherId, deletedAt: null });
     if (!branch) {
       return res.status(404).json({ message: "Branch not found" });
     }

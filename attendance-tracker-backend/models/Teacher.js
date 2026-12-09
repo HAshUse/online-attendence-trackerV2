@@ -1,4 +1,4 @@
-    import mongoose from "mongoose";
+import mongoose from "mongoose";
 
 const teacherSchema = new mongoose.Schema(
   {
@@ -11,7 +11,8 @@ const teacherSchema = new mongoose.Schema(
       type: String,
       required: true,
       unique: true,
-      lowercase: true
+      lowercase: true,
+      trim: true
     },
     password: {
       type: String,
@@ -28,4 +29,4 @@ const teacherSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-export default mongoose.model("Teacher", teacherSchema);
+export default mongoose.model("Teacher", teacherSchema);

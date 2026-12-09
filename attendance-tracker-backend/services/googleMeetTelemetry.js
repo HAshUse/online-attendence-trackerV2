@@ -19,7 +19,7 @@ export const extractMeetingCode = (meetLink = "") => {
  * Initialize Google Meet API client for a teacher.
  */
 export const getMeetClient = (teacher) => {
-  if (!teacher?.googleAccessToken) {
+  if (!teacher?.googleAccessToken && !teacher?.googleRefreshToken) {
     throw new Error("Teacher does not have a connected Google account");
   }
   const client = createOAuth2Client();
@@ -90,20 +90,42 @@ export const fetchConferenceRecordsForMeeting = async (teacher, meetLink) => {
   return records;
 };
 
+const mapWithConcurrency = async (items, concurrency, mapper) => {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+
+  const worker = async () => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      results[idx] = await mapper(items[idx], idx);
+    }
+  };
+
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+};
+
 /**
  * Fetch all participants and their granular join/leave sessions for a conference record.
  */
 export const fetchAllParticipantSessions = async (teacher, conferenceRecordName) => {
   const meet = getMeetClient(teacher);
-  const participantsRes = await meet.conferenceRecords.participants.list({
-    parent: conferenceRecordName,
-    pageSize: 100,
-  });
+  const rawParticipants = [];
+  let pageToken = undefined;
 
-  const rawParticipants = participantsRes.data?.participants || [];
-  const detailedParticipants = [];
+  do {
+    const participantsRes = await meet.conferenceRecords.participants.list({
+      parent: conferenceRecordName,
+      pageSize: 100,
+      pageToken,
+    });
+    const batch = participantsRes.data?.participants || [];
+    rawParticipants.push(...batch);
+    pageToken = participantsRes.data?.nextPageToken;
+  } while (pageToken);
 
-  for (const p of rawParticipants) {
+  const detailedParticipants = await mapWithConcurrency(rawParticipants, 5, async (p) => {
     const displayName =
       p.signedinUser?.displayName ||
       p.anonymousUser?.displayName ||
@@ -112,13 +134,18 @@ export const fetchAllParticipantSessions = async (teacher, conferenceRecordName)
 
     const userEmail = p.signedinUser?.user || ""; // user resource string or email
 
-    let sessions = [];
+    const sessions = [];
     try {
-      const sessRes = await meet.conferenceRecords.participants.participantSessions.list({
-        parent: p.name,
-        pageSize: 100,
-      });
-      sessions = sessRes.data?.participantSessions || [];
+      let sessPageToken = undefined;
+      do {
+        const sessRes = await meet.conferenceRecords.participants.participantSessions.list({
+          parent: p.name,
+          pageSize: 100,
+          pageToken: sessPageToken,
+        });
+        sessions.push(...(sessRes.data?.participantSessions || []));
+        sessPageToken = sessRes.data?.nextPageToken;
+      } while (sessPageToken);
     } catch (sessErr) {
       console.warn(`Failed to fetch sessions for participant ${p.name}:`, sessErr.message);
     }
@@ -137,15 +164,15 @@ export const fetchAllParticipantSessions = async (teacher, conferenceRecordName)
       };
     });
 
-    detailedParticipants.push({
+    return {
       name: p.name,
       displayName,
       userEmail,
       earliestStartTime: p.earliestStartTime ? new Date(p.earliestStartTime) : null,
       latestEndTime: p.latestEndTime ? new Date(p.latestEndTime) : null,
       sessions: parsedSessions,
-    });
-  }
+    };
+  });
 
   return detailedParticipants;
 };
@@ -156,10 +183,16 @@ export const fetchAllParticipantSessions = async (teacher, conferenceRecordName)
 export const aggregateParticipantsFromRecords = async (teacher, conferenceRecords) => {
   const participantsMap = {};
 
-  for (const rec of conferenceRecords) {
-    const parts = await fetchAllParticipantSessions(teacher, rec.name);
+  const allRecordParticipants = await mapWithConcurrency(conferenceRecords, 5, (rec) =>
+    fetchAllParticipantSessions(teacher, rec.name)
+  );
+
+  for (const parts of allRecordParticipants) {
     for (const p of parts) {
-      const key = (p.displayName || p.name).toLowerCase().trim();
+      const normalizedEmail = (p.userEmail || "").toLowerCase().trim();
+      const key = normalizedEmail
+        ? `email:${normalizedEmail}`
+        : `anon:${p.name || p.displayName || "unknown"}`;
       if (!participantsMap[key]) {
         participantsMap[key] = {
           displayName: p.displayName,
@@ -189,23 +222,29 @@ export const aggregateParticipantsFromRecords = async (teacher, conferenceRecord
 export const fetchMeetingRecordings = async (teacher, conferenceRecordName) => {
   const meet = getMeetClient(teacher);
   try {
-    const recRes = await meet.conferenceRecords.recordings.list({
-      parent: conferenceRecordName,
-    });
-    const recordings = recRes.data?.recordings || [];
-    for (const rec of recordings) {
-      if (rec.state === "ACTIVE" || rec.state === "RECORDING_STATE_UNSPECIFIED" || rec.driveDestination) {
-        const driveFileId = rec.driveDestination?.file || "";
-        const exportUri = rec.driveDestination?.exportUri || "";
-        const recordingUrl = exportUri || (driveFileId ? `https://drive.google.com/file/d/${driveFileId}/view` : "");
-        if (recordingUrl) {
-          return {
-            recordingUrl,
-            recordingFileId: driveFileId,
-          };
+    let pageToken = undefined;
+    do {
+      const recRes = await meet.conferenceRecords.recordings.list({
+        parent: conferenceRecordName,
+        pageSize: 100,
+        pageToken,
+      });
+      const recordings = recRes.data?.recordings || [];
+      for (const rec of recordings) {
+        if (rec.state === "ACTIVE" || rec.state === "RECORDING_STATE_UNSPECIFIED" || rec.driveDestination) {
+          const driveFileId = rec.driveDestination?.file || "";
+          const exportUri = rec.driveDestination?.exportUri || "";
+          const recordingUrl = exportUri || (driveFileId ? `https://drive.google.com/file/d/${driveFileId}/view` : "");
+          if (recordingUrl) {
+            return {
+              recordingUrl,
+              recordingFileId: driveFileId,
+            };
+          }
         }
       }
-    }
+      pageToken = recRes.data?.nextPageToken;
+    } while (pageToken);
   } catch (err) {
     console.warn("Failed to fetch conference recordings:", err.message);
   }
@@ -241,6 +280,24 @@ const tokenSimilarity = (name1, name2) => {
   return matches / Math.max(t1.length, t2.length);
 };
 
+const mergeIntervalsMs = (intervals) => {
+  if (intervals.length === 0) return 0;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let [curStart, curEnd] = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const [s, e] = sorted[i];
+    if (s <= curEnd) {
+      curEnd = Math.max(curEnd, e);
+    } else {
+      total += curEnd - curStart;
+      curStart = s;
+      curEnd = e;
+    }
+  }
+  return total + (curEnd - curStart);
+};
+
 /**
  * Correlate attendance records against Meet participants telemetry.
  */
@@ -262,7 +319,7 @@ export const matchParticipantsToAttendance = (attendanceDocs, meetParticipants, 
     meetParticipants.forEach((p, idx) => {
       if (usedParticipantIndices.has(idx)) return;
       const pEmail = (p.userEmail || "").toLowerCase().trim();
-      if (pEmail && (pEmail === studentEmail || pEmail.includes(studentEmail))) {
+      if (pEmail && studentEmail && pEmail === studentEmail) {
         bestMatchIdx = idx;
         bestScore = 2; // email exact match
         return;
@@ -279,25 +336,32 @@ export const matchParticipantsToAttendance = (attendanceDocs, meetParticipants, 
       usedParticipantIndices.add(bestMatchIdx);
       const matched = meetParticipants[bestMatchIdx];
 
-      let totalSeconds = 0;
+      const intervals = [];
       let latestLeave = matched.latestEndTime;
       let hasActiveSession = false;
 
       matched.sessions.forEach((s) => {
+        const startMs = s.joinedAt ? s.joinedAt.getTime() : null;
         if (!s.leftAt) {
           hasActiveSession = true;
-          if (s.joinedAt) {
-            totalSeconds += Math.max(0, Math.round((Date.now() - s.joinedAt.getTime()) / 1000));
+          if (startMs) {
+            const nowMs = Date.now();
+            if (nowMs > startMs) intervals.push([startMs, nowMs]);
           }
         } else {
-          totalSeconds += s.durationSeconds || 0;
+          const endMs = s.leftAt.getTime();
+          if (startMs && endMs > startMs) {
+            intervals.push([startMs, endMs]);
+          }
           if (!latestLeave || s.leftAt > latestLeave) {
             latestLeave = s.leftAt;
           }
         }
       });
 
-      const durationMins = Math.max(1, Math.round(totalSeconds / 60));
+      const totalSeconds = Math.round(mergeIntervalsMs(intervals) / 1000);
+
+      const durationMins = totalSeconds === 0 ? 0 : Math.max(1, Math.round(totalSeconds / 60));
       let exitStatus = "completed";
       if (hasActiveSession) {
         exitStatus = "active";

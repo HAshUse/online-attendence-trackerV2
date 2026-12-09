@@ -1,115 +1,24 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import API from "../services/api";
 import Toast from "../components/Toast";
-
-// Convert "HH:MM" (24h) to 12-hour object { hour, minute, period }
-const parse24 = (timeStr) => {
-  if (!timeStr) return { hour: "12", minute: "00", period: "PM" };
-  const [hStr, mStr] = timeStr.split(":");
-  let h = parseInt(hStr, 10);
-  const m = String(mStr || "00").padStart(2, "0");
-  const period = h >= 12 ? "PM" : "AM";
-  h = h % 12 || 12;
-  return { hour: String(h).padStart(2, "0"), minute: m, period };
-};
-
-// Convert { hour, minute, period } to "HH:MM" (24h)
-const format24 = (hour, minute, period) => {
-  let h = parseInt(hour, 10) || 12;
-  if (period === "PM" && h < 12) h += 12;
-  if (period === "AM" && h === 12) h = 0;
-  return `${String(h).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-};
-
-// Custom Time Picker Component
-function TimePickerInput({ label, value, onChange }) {
-  const { hour, minute, period } = parse24(value);
-
-  const hoursList = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"];
-  const minutesList = ["00", "05", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55"];
-
-  const handleHourChange = (newHour) => {
-    onChange(format24(newHour, minute, period));
-  };
-
-  const handleMinuteChange = (newMin) => {
-    onChange(format24(hour, newMin, period));
-  };
-
-  const handlePeriodChange = (newPeriod) => {
-    onChange(format24(hour, minute, newPeriod));
-  };
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text)]">
-        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="12" cy="12" r="10"/>
-          <polyline points="12 6 12 12 16 14"/>
-        </svg>
-        {label}
-      </span>
-      <div className="flex items-center gap-1 bg-[var(--bg)] border-[1.5px] border-[var(--border)] rounded-lg p-1 transition-all focus-within:border-[var(--border-focus)] focus-within:bg-[var(--card)] focus-within:ring-2 focus-within:ring-[var(--primary-light)]">
-        {/* Hour */}
-        <select
-          className="flex-1 bg-transparent border-0 outline-none text-sm font-bold text-[var(--text)] py-1.5 px-0.5 text-center cursor-pointer rounded hover:bg-[var(--bg-secondary)] focus:bg-[var(--bg-secondary)]"
-          value={hour}
-          onChange={(e) => handleHourChange(e.target.value)}
-        >
-          {hoursList.map((h) => (
-            <option key={h} value={h} className="bg-[var(--card)] text-[var(--text)]">{h}</option>
-          ))}
-        </select>
-
-        <span className="text-sm font-extrabold text-[var(--subtext)] select-none">:</span>
-
-        {/* Minute */}
-        <select
-          className="flex-1 bg-transparent border-0 outline-none text-sm font-bold text-[var(--text)] py-1.5 px-0.5 text-center cursor-pointer rounded hover:bg-[var(--bg-secondary)] focus:bg-[var(--bg-secondary)]"
-          value={minute}
-          onChange={(e) => handleMinuteChange(e.target.value)}
-        >
-          {minutesList.map((m) => (
-            <option key={m} value={m} className="bg-[var(--card)] text-[var(--text)]">{m}</option>
-          ))}
-        </select>
-
-        {/* AM / PM Segmented Control */}
-        <div className="inline-flex bg-[var(--bg-secondary)] rounded-md p-0.5 gap-0.5">
-          <button
-            type="button"
-            className={`border-0 text-[11px] font-bold py-1 px-1.5 rounded cursor-pointer transition-all leading-none ${
-              period === "AM"
-                ? "bg-[var(--primary)] text-white shadow-[0_1px_4px_rgba(99,102,241,0.4)]"
-                : "bg-transparent text-[var(--subtext)]"
-            }`}
-            onClick={() => handlePeriodChange("AM")}
-          >
-            AM
-          </button>
-          <button
-            type="button"
-            className={`border-0 text-[11px] font-bold py-1 px-1.5 rounded cursor-pointer transition-all leading-none ${
-              period === "PM"
-                ? "bg-[var(--primary)] text-white shadow-[0_1px_4px_rgba(99,102,241,0.4)]"
-                : "bg-transparent text-[var(--subtext)]"
-            }`}
-            onClick={() => handlePeriodChange("PM")}
-          >
-            PM
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
+import TimePickerInput from "../components/TimePickerInput";
+import {
+  getISTDateKey,
+  formatDateDisplay,
+  applyDurationToTime,
+  calcDurationMins,
+  isSafeHttpUrl,
+  extractApiErrorMessage,
+} from "../utils/dateTimeHelpers";
+import { AlertCircle, RefreshCw, ArrowLeft } from "lucide-react";
 
 function EditClass() {
   const { id } = useParams();
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [googleConnected, setGoogleConnected] = useState(false);
@@ -121,10 +30,19 @@ function EditClass() {
   const [guestInput, setGuestInput] = useState("");
   const [guestRole, setGuestRole] = useState("GUEST");
   const [toast, setToast] = useState(null);
+  const copyTimerRef = useRef(null);
+  const redirectTimerRef = useRef(null);
 
-  const showToast = (message, type = "info", title = "") => {
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
+
+  const showToast = useCallback((message, type = "info", title = "") => {
     setToast({ message, type, title, id: Date.now() });
-  };
+  }, []);
 
   const [form, setForm] = useState({
     className: "",
@@ -159,80 +77,92 @@ function EditClass() {
   };
 
   /* ================= LOAD INITIAL DATA ================= */
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        setLoading(true);
+  const fetchData = useCallback(async () => {
+    try {
+      setLoading(true);
+      setLoadError("");
 
-        // 1. Fetch Class
-        const res = await API.get(`/classes/single/${id}`);
-        const cls = res.data;
+      // 1. Fetch Class
+      const res = await API.get(`/classes/single/${id}`);
+      const cls = res.data;
 
-        // Parse date and time from class or expiresAt in IST
-        let classDate = "";
-        let endTime = "11:30";
-        let startTime = "10:00";
+      // Parse date and time from class or expiresAt in IST
+      let classDate = "";
+      let endTime = "11:30";
+      let startTime = "10:00";
 
-        if (cls.classDate && cls.startTime && cls.endTime) {
-          classDate = cls.classDate;
-          startTime = cls.startTime;
-          endTime = cls.endTime;
-        } else if (cls.expiresAt) {
-          const expDate = new Date(cls.expiresAt);
-          classDate = expDate.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // "YYYY-MM-DD"
-          endTime = expDate.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
-
-          // estimate start time ~1.5 hours before end in IST
-          const startDate = new Date(expDate.getTime() - 90 * 60 * 1000);
-          startTime = startDate.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
-        } else {
-          const now = new Date();
-          classDate = now.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-        }
-
-        setForm({
-          className: cls.className || "",
-          subject: cls.subject || "",
-          branchId: cls.branch?._id || "",
-          meetLink: cls.meetLink || "",
-          classDate,
-          startTime,
-          endTime,
-          accessType: cls.accessType || "open",
-          classCode: cls.classCode || "",
+      if (cls.classDate && cls.startTime && cls.endTime) {
+        classDate = cls.classDate;
+        startTime = String(cls.startTime).slice(0, 5);
+        endTime = String(cls.endTime).slice(0, 5);
+      } else if (cls.expiresAt) {
+        const expDate = new Date(cls.expiresAt);
+        classDate = getISTDateKey(expDate);
+        endTime = expDate.toLocaleTimeString("en-GB", {
+          timeZone: "Asia/Kolkata",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
         });
 
-        setAutoRecord(Boolean(cls.autoRecord));
-        setInvitedGuests(Array.isArray(cls.invitedGuests) ? cls.invitedGuests : []);
-
-        if (cls.meetLink) {
-          setMeetMode("custom");
-        }
-
-        // 2. Fetch Branches
-        try {
-          const branchRes = await API.get("/branches/my");
-          setBranches(branchRes.data || []);
-        } catch (bErr) {
-          console.error("Could not load branches", bErr);
-        }
-
-        // 3. Fetch Google status
-        try {
-          const gRes = await API.get("/auth/google/status");
-          setGoogleConnected(Boolean(gRes.data?.connected));
-        } catch {}
-
-      } catch (err) {
-        console.error(err);
-        showToast("Failed to load class data. Please refresh.", "error", "Load Error");
-      } finally {
-        setLoading(false);
+        // estimate start time ~1.5 hours before end in IST
+        const startDate = new Date(expDate.getTime() - 90 * 60 * 1000);
+        startTime = startDate.toLocaleTimeString("en-GB", {
+          timeZone: "Asia/Kolkata",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        });
+      } else {
+        classDate = getISTDateKey(new Date());
       }
-    };
 
+      setForm({
+        className: cls.className || "",
+        subject: cls.subject || "",
+        branchId: cls.branch?._id || "",
+        meetLink: cls.meetLink || "",
+        classDate,
+        startTime,
+        endTime,
+        accessType: cls.accessType || "open",
+        classCode: cls.classCode || "",
+      });
+
+      setAutoRecord(Boolean(cls.autoRecord));
+      setInvitedGuests(Array.isArray(cls.invitedGuests) ? cls.invitedGuests : []);
+
+      if (cls.meetMode === "auto" || cls.meetLink?.includes("meet.google.com")) {
+        setMeetMode("auto");
+      } else if (cls.meetLink) {
+        setMeetMode("custom");
+      }
+
+      // 2. Fetch Branches
+      try {
+        const branchRes = await API.get("/branches/my");
+        setBranches(branchRes.data || []);
+      } catch {
+        // Non-blocking fallback
+      }
+
+      // 3. Fetch Google status
+      try {
+        const gRes = await API.get("/auth/google/status");
+        setGoogleConnected(Boolean(gRes.data?.connected));
+      } catch { /* ignore */ }
+    } catch (err) {
+      const msg = extractApiErrorMessage(err, "Failed to load class data. Please refresh.");
+      setLoadError(msg);
+      showToast(msg, "error", "Load Error");
+    } finally {
+      setLoading(false);
+    }
+  }, [id, showToast]);
+
+  useEffect(() => {
     fetchData();
-  }, [id]);
+  }, [fetchData]);
 
   /* ================= QUICK HELPERS ================= */
   const setQuickDate = (type) => {
@@ -240,87 +170,34 @@ function EditClass() {
     if (type === "tomorrow") {
       d.setDate(d.getDate() + 1);
     }
-    const dateStr = d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    const dateStr = getISTDateKey(d);
     setForm((prev) => ({ ...prev, classDate: dateStr }));
   };
 
+  const currentDurationMins = calcDurationMins(form.startTime, form.endTime);
+
   const applyDuration = (mins) => {
-    if (!form.startTime) return;
-    const [hStr, mStr] = form.startTime.split(":");
-    const h = parseInt(hStr || "0", 10);
-    const m = parseInt(mStr || "0", 10);
-
-    let totalMins = h * 60 + m + mins;
-    let endH = Math.floor(totalMins / 60) % 24;
-    let endM = totalMins % 60;
-
-    // Align to 5-minute interval for select option compatibility
-    endM = Math.round(endM / 5) * 5;
-    if (endM >= 60) {
-      endM = 0;
-      endH = (endH + 1) % 24;
+    const endTimeStr = applyDurationToTime(form.startTime, mins);
+    if (endTimeStr) {
+      setForm((prev) => ({ ...prev, endTime: endTimeStr }));
     }
-
-    const endTimeStr = `${String(endH).padStart(2, "0")}:${String(endM).padStart(2, "0")}`;
-    setForm((prev) => ({ ...prev, endTime: endTimeStr }));
   };
 
   const extendTime = (mins) => {
-    if (!form.endTime) return;
-    const [hStr, mStr] = form.endTime.split(":");
-    const h = parseInt(hStr || "0", 10);
-    const m = parseInt(mStr || "0", 10);
-
-    let totalMins = h * 60 + m + mins;
-    let endH = Math.floor(totalMins / 60) % 24;
-    let endM = totalMins % 60;
-
-    endM = Math.round(endM / 5) * 5;
-    if (endM >= 60) {
-      endM = 0;
-      endH = (endH + 1) % 24;
+    const endTimeStr = applyDurationToTime(form.endTime, mins);
+    if (endTimeStr) {
+      setForm((prev) => ({ ...prev, endTime: endTimeStr }));
     }
-
-    const endTimeStr = `${String(endH).padStart(2, "0")}:${String(endM).padStart(2, "0")}`;
-    setForm((prev) => ({ ...prev, endTime: endTimeStr }));
   };
 
   const handleStartTimeChange = (newStartTime) => {
     const duration = currentDurationMins || 60;
-    const [hStr, mStr] = newStartTime.split(":");
-    const h = parseInt(hStr || "0", 10);
-    const m = parseInt(mStr || "0", 10);
-
-    let totalMins = h * 60 + m + duration;
-    let endH = Math.floor(totalMins / 60) % 24;
-    let endM = totalMins % 60;
-
-    endM = Math.round(endM / 5) * 5;
-    if (endM >= 60) {
-      endM = 0;
-      endH = (endH + 1) % 24;
-    }
-
-    const endTimeStr = `${String(endH).padStart(2, "0")}:${String(endM).padStart(2, "0")}`;
-    setForm((prev) => ({ ...prev, startTime: newStartTime, endTime: endTimeStr }));
-  };
-
-  const currentDurationMins = (() => {
-    if (!form.startTime || !form.endTime) return 0;
-    const [sh, sm] = form.startTime.split(":").map(Number);
-    const [eh, em] = form.endTime.split(":").map(Number);
-    if (isNaN(sh) || isNaN(sm) || isNaN(eh) || isNaN(em)) return 0;
-    let startMins = sh * 60 + sm;
-    let endMins = eh * 60 + em;
-    if (endMins <= startMins) endMins += 24 * 60;
-    return endMins - startMins;
-  })();
-
-  const formatDateDisplay = (dateStr) => {
-    if (!dateStr) return "";
-    const [y, m, d] = dateStr.split("-").map(Number);
-    const dt = new Date(y, m - 1, d);
-    return dt.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+    const endTimeStr = applyDurationToTime(newStartTime, duration);
+    setForm((prev) => ({
+      ...prev,
+      startTime: newStartTime,
+      endTime: endTimeStr || prev.endTime,
+    }));
   };
 
   const handleCopyJoinLink = () => {
@@ -328,7 +205,8 @@ function EditClass() {
     const url = `${window.location.origin}/join/${form.classCode}`;
     navigator.clipboard.writeText(url);
     setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedLink(false), 2000);
   };
 
   /* ================= REGENERATE MEET ================= */
@@ -340,19 +218,23 @@ function EditClass() {
 
     try {
       setRegenerating(true);
-      const res = await API.put(`/classes/update/${id}`, {
-        ...form,
-        autoRecord,
-        invitedGuests,
-        regenerateMeet: true
-      });
+      const res = await API.put(
+        `/classes/update/${id}`,
+        {
+          ...form,
+          autoRecord,
+          invitedGuests,
+          regenerateMeet: true,
+        },
+        { timeout: 60000 }
+      );
 
       if (res.data?.class?.meetLink) {
         setForm((prev) => ({ ...prev, meetLink: res.data.class.meetLink }));
         showToast("Google Meet link successfully generated and attached!", "success", "Meet Linked");
       }
     } catch (err) {
-      showToast(err.response?.data?.message || err.message || "Failed to regenerate Meet link. Please try again.", "error");
+      showToast(extractApiErrorMessage(err, "Failed to regenerate Meet link. Please try again."), "error");
     } finally {
       setRegenerating(false);
     }
@@ -366,6 +248,18 @@ function EditClass() {
   const handleSubmit = async (e) => {
     e.preventDefault();
 
+    if (meetMode === "custom") {
+      const trimmed = form.meetLink.trim();
+      if (!trimmed) {
+        showToast("Please enter a custom meeting link or switch to Auto-generate.", "warning", "Missing Link");
+        return;
+      }
+      if (!isSafeHttpUrl(trimmed)) {
+        showToast("Please enter a valid http:// or https:// meeting URL.", "warning", "Invalid Link");
+        return;
+      }
+    }
+
     const startDateTime = new Date(`${form.classDate}T${form.startTime}:00+05:30`);
     let endDateTime = new Date(`${form.classDate}T${form.endTime}:00+05:30`);
     if (endDateTime <= startDateTime) {
@@ -376,30 +270,36 @@ function EditClass() {
     setSubmitting(true);
 
     try {
-      const res = await API.put(`/classes/update/${id}`, {
-        ...form,
-        autoRecord,
-        invitedGuests
-      });
+      const res = await API.put(
+        `/classes/update/${id}`,
+        {
+          ...form,
+          meetLink: form.meetLink.trim(),
+          autoRecord,
+          invitedGuests,
+        },
+        { timeout: 60000 }
+      );
 
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
       if (res.data?.recordingWarning) {
         showToast(res.data.recordingWarning, "warning", "Workspace Pro Required");
-        setTimeout(() => {
+        redirectTimerRef.current = setTimeout(() => {
           navigate(form.branchId ? `/dashboard/${form.branchId}` : "/branches");
         }, 2800);
       } else if (autoRecord && !res.data?.class?.autoRecord) {
         showToast("Class updated! Note: Recording cannot start without a Google Workspace Pro account.", "warning", "Workspace Pro Required");
-        setTimeout(() => {
+        redirectTimerRef.current = setTimeout(() => {
           navigate(form.branchId ? `/dashboard/${form.branchId}` : "/branches");
         }, 2800);
       } else {
         showToast("Class updated successfully!", "success", "Saved");
-        setTimeout(() => {
+        redirectTimerRef.current = setTimeout(() => {
           navigate(form.branchId ? `/dashboard/${form.branchId}` : "/branches");
         }, 900);
       }
     } catch (err) {
-      showToast(err.response?.data?.message || err.message || "Failed to update class. Please try again.", "error");
+      showToast(extractApiErrorMessage(err, "Failed to update class. Please try again."), "error");
     } finally {
       setSubmitting(false);
     }
@@ -411,6 +311,43 @@ function EditClass() {
         <div className="flex flex-col items-center justify-center gap-3.5 p-10 text-[var(--subtext)] text-sm">
           <div className="w-8 h-8 border-3 border-[var(--border)] border-t-[var(--primary)] rounded-full animate-spin"></div>
           <p>Loading class details...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-[calc(100vh-64px)] bg-[var(--bg)] flex justify-center items-center p-5 sm:p-9">
+        <div
+          role="alert"
+          className="rounded-3xl border border-rose-500/25 bg-[var(--card)] p-8 text-center max-w-md w-full shadow-[var(--shadow-lg)]"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-400 flex items-center justify-center mx-auto mb-3">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <h2 className="text-base font-bold text-[var(--text)] mb-1">
+            Unable to load class
+          </h2>
+          <p className="text-xs sm:text-sm text-[var(--subtext)] mb-5">{loadError}</p>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate("/branches")}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--text)] text-xs sm:text-sm font-semibold cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Branches</span>
+            </button>
+            <button
+              type="button"
+              onClick={fetchData}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs sm:text-sm font-semibold cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Retry</span>
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -447,8 +384,9 @@ function EditClass() {
         <form onSubmit={handleSubmit}>
           {/* Class Name */}
           <div className="mb-4.5 flex flex-col gap-1.5">
-            <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Class Name</label>
+            <label htmlFor="edit-className" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Class Name</label>
             <input
+              id="edit-className"
               name="className"
               placeholder="Ex: React Hooks & State Management"
               value={form.className}
@@ -460,8 +398,9 @@ function EditClass() {
 
           {/* Subject */}
           <div className="mb-4.5 flex flex-col gap-1.5">
-            <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Subject</label>
+            <label htmlFor="edit-subject" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Subject</label>
             <input
+              id="edit-subject"
               name="subject"
               placeholder="Ex: Web Development"
               value={form.subject}
@@ -474,8 +413,9 @@ function EditClass() {
           {/* Branch Switcher (if multiple exist) */}
           {branches.length > 0 && (
             <div className="mb-4.5 flex flex-col gap-1.5">
-              <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Branch</label>
+              <label htmlFor="edit-branchId" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Branch</label>
               <select
+                id="edit-branchId"
                 name="branchId"
                 className="w-full py-2.5 px-3.5 border-[1.5px] border-[var(--border)] rounded-lg text-[13.5px] bg-[var(--bg)] text-[var(--text)] outline-none transition-all duration-200 focus:border-[var(--border-focus)] focus:bg-[var(--card)] focus:ring-2 focus:ring-[var(--primary-light)] cursor-pointer"
                 value={form.branchId}
@@ -493,7 +433,7 @@ function EditClass() {
           {/* Date of Class */}
           <div className="mb-4.5 flex flex-col gap-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Date of Class</label>
+              <label htmlFor="edit-classDate" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Date of Class</label>
               <div className="flex gap-1.5">
                 <button
                   type="button"
@@ -513,6 +453,7 @@ function EditClass() {
             </div>
             <div className="relative flex flex-col gap-1">
               <input
+                id="edit-classDate"
                 type="date"
                 name="classDate"
                 className="w-full py-2.5 px-3.5 border-[1.5px] border-[var(--border)] rounded-lg text-[13.5px] font-semibold bg-[var(--bg)] text-[var(--text)] outline-none cursor-pointer transition-all duration-200 focus:border-[var(--border-focus)] focus:bg-[var(--card)] focus:ring-2 focus:ring-[var(--primary-light)]"
@@ -630,8 +571,15 @@ function EditClass() {
                       form.accessType === "open" ? "!border-[var(--primary)] !bg-[var(--primary-light)] ring-1 ring-[var(--primary)]" : ""
                     }`}
                     onClick={() => setForm({ ...form, accessType: "open" })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setForm({ ...form, accessType: "open" });
+                      }
+                    }}
                     role="button"
                     tabIndex={0}
+                    aria-pressed={form.accessType === "open"}
                   >
                     <div className="flex items-center gap-2">
                       <span className="text-base shrink-0">🌐</span>
@@ -648,8 +596,15 @@ function EditClass() {
                       form.accessType === "restricted" ? "!border-[var(--primary)] !bg-[var(--primary-light)] ring-1 ring-[var(--primary)]" : ""
                     }`}
                     onClick={() => setForm({ ...form, accessType: "restricted" })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setForm({ ...form, accessType: "restricted" });
+                      }
+                    }}
                     role="button"
                     tabIndex={0}
+                    aria-pressed={form.accessType === "restricted"}
                   >
                     <div className="flex items-center gap-2">
                       <span className="text-base shrink-0">🔒</span>
@@ -694,14 +649,16 @@ function EditClass() {
               {form.meetLink && (
                 <div className="flex items-center justify-between p-2.5 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-lg text-xs">
                   <span className="text-[var(--subtext)] truncate mr-2">Attached: <strong className="text-[var(--text)]">{form.meetLink}</strong></span>
-                  <a
-                    href={form.meetLink}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-[var(--primary)] font-semibold hover:underline shrink-0"
-                  >
-                    🚀 Test
-                  </a>
+                  {isSafeHttpUrl(form.meetLink) && (
+                    <a
+                      href={form.meetLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[var(--primary)] font-semibold hover:underline shrink-0"
+                    >
+                      🚀 Test
+                    </a>
+                  )}
                 </div>
               )}
             </div>
@@ -709,12 +666,12 @@ function EditClass() {
             /* CUSTOM MEET LINK MODE: Paste link input */
             <div className="mb-4.5 flex flex-col gap-1.5 animate-[fadeIn_0.2s_ease-out]">
               <div className="flex items-center justify-between">
-                <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">
+                <label htmlFor="edit-meetLink" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">
                   Paste Meeting Link <span className="text-red-500">*</span>
                 </label>
-                {form.meetLink && (
+                {isSafeHttpUrl(form.meetLink) && (
                   <a
-                    href={form.meetLink}
+                    href={form.meetLink.trim()}
                     target="_blank"
                     rel="noreferrer"
                     className="text-[11.5px] font-semibold text-[var(--primary)] hover:underline opacity-90 transition-opacity"
@@ -724,6 +681,7 @@ function EditClass() {
                 )}
               </div>
               <input
+                id="edit-meetLink"
                 name="meetLink"
                 placeholder="https://meet.google.com/xyz-abc-def or Zoom / Teams link"
                 value={form.meetLink}
@@ -801,7 +759,9 @@ function EditClass() {
 
             <div className="flex items-center gap-2">
               <input
+                id="edit-guestEmail"
                 type="email"
+                aria-label="Guest email address"
                 placeholder="guest@example.com"
                 value={guestInput}
                 onChange={(e) => setGuestInput(e.target.value)}
@@ -815,6 +775,7 @@ function EditClass() {
               />
 
               <select
+                aria-label="Guest role"
                 value={guestRole}
                 onChange={(e) => setGuestRole(e.target.value)}
                 className="py-2 px-2.5 border-[1.5px] border-[var(--border)] rounded-lg text-[12px] font-semibold bg-[var(--bg)] text-[var(--text)] outline-none cursor-pointer focus:border-[var(--border-focus)]"
@@ -852,6 +813,7 @@ function EditClass() {
                     </span>
                     <button
                       type="button"
+                      aria-label={`Remove ${g.email}`}
                       onClick={() => handleRemoveGuest(g.email)}
                       className="ml-0.5 text-[var(--subtext)] hover:text-red-400 font-bold transition-colors cursor-pointer"
                       title="Remove guest"

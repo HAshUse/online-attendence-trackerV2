@@ -1,12 +1,16 @@
 import Class from "../models/Class.js";
 import Attendance from "../models/Attendance.js";
 import Branch from "../models/Branch.js";
+import { getISTDateKey } from "./classController.js";
+import { isValidObjectId } from "../utils/validation.js";
 
 const formatMonthLabel = (yyyyMm) => {
   if (!yyyyMm || yyyyMm.length < 7) return yyyyMm;
   const [y, m] = yyyyMm.split("-");
-  const d = new Date(Number(y), Number(m) - 1, 1);
-  return isNaN(d.getTime()) ? yyyyMm : d.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  const d = new Date(Date.UTC(Number(y), Number(m) - 1, 1));
+  return isNaN(d.getTime())
+    ? yyyyMm
+    : d.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 };
 
 export const getBranchAnalytics = async (req, res) => {
@@ -15,10 +19,14 @@ export const getBranchAnalytics = async (req, res) => {
     const { month } = req.query; // optional filter e.g. "2026-11"
     const teacherId = req.user._id;
 
+    if (!isValidObjectId(branchId)) {
+      return res.status(400).json({ message: "Invalid branch ID" });
+    }
+
     /* ================= 1. GET CURRENT BRANCH & ALL TEACHER BRANCHES ================= */
     const [branch, allTeacherBranches, allTeacherClasses] = await Promise.all([
-      Branch.findById(branchId).select("name year"),
-      Branch.find({ teacher: teacherId }).select("name year"),
+      Branch.findOne({ _id: branchId, teacher: teacherId, deletedAt: null }).select("name year"),
+      Branch.find({ teacher: teacherId, deletedAt: null }).select("name year"),
       Class.find({ teacher: teacherId }),
     ]);
 
@@ -57,8 +65,8 @@ export const getBranchAnalytics = async (req, res) => {
       const classId = a.class.toString();
       classJoinCount[classId] = (classJoinCount[classId] || 0) + 1;
 
-      const day = a.createdAt.toISOString().split("T")[0];
-      dailyTrend[day] = (dailyTrend[day] || 0) + 1;
+      const day = a.createdAt ? getISTDateKey(a.createdAt) : "";
+      if (day) dailyTrend[day] = (dailyTrend[day] || 0) + 1;
     });
 
     let topCollege = null;
@@ -99,8 +107,8 @@ export const getBranchAnalytics = async (req, res) => {
 
     // Map classes to months
     branchClasses.forEach((cls) => {
-      const rawDate = cls.classDate || (cls.createdAt ? cls.createdAt.toISOString().slice(0, 10) : "");
-      const monthKey = rawDate.slice(0, 7) || new Date().toISOString().slice(0, 7);
+      const rawDate = cls.classDate || getISTDateKey(cls.createdAt);
+      const monthKey = rawDate.slice(0, 7) || getISTDateKey(new Date()).slice(0, 7);
       classMonthMap[cls._id.toString()] = monthKey;
       if (!monthMap[monthKey]) {
         monthMap[monthKey] = {
@@ -119,11 +127,11 @@ export const getBranchAnalytics = async (req, res) => {
 
     // Map attendance to months using its class's month (keeps class & attendance aligned across IST/UTC boundaries)
     attendance.forEach((a) => {
-      const rawDate = a.createdAt ? a.createdAt.toISOString().slice(0, 10) : "";
+      const rawDate = getISTDateKey(a.createdAt);
       const monthKey =
         (a.class && classMonthMap[a.class.toString()]) ||
         rawDate.slice(0, 7) ||
-        new Date().toISOString().slice(0, 7);
+        getISTDateKey(new Date()).slice(0, 7);
       if (!monthMap[monthKey]) {
         monthMap[monthKey] = {
           month: monthKey,
@@ -168,7 +176,7 @@ export const getBranchAnalytics = async (req, res) => {
         (a) => (a.class && classMonthMap[a.class.toString()]) === month
       );
       filteredClassesCount = branchClasses.filter((c) => {
-        const raw = c.classDate || (c.createdAt ? c.createdAt.toISOString().slice(0, 10) : "");
+        const raw = c.classDate || getISTDateKey(c.createdAt);
         return raw.slice(0, 7) === month;
       }).length;
     }

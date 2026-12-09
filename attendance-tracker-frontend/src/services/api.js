@@ -1,4 +1,5 @@
 import axios from "axios";
+import { shouldRetryRequest, isPublicAuthEndpoint } from "../utils/apiHelpers.js";
 
 const isLocal =
   typeof window !== "undefined" &&
@@ -6,38 +7,56 @@ const isLocal =
 
 const API = axios.create({
   baseURL:
-    import.meta.env.VITE_API_BASE_URL ||
+    import.meta.env?.VITE_API_BASE_URL ||
     (isLocal
       ? "http://localhost:5000/api"
-      : "https://attendance-tracker-backend-469h.onrender.com/api")
+      : "https://attendance-tracker-backend-469h.onrender.com/api"),
+  timeout: 25000,
 });
 
-// 🔐 Attach token to EVERY request (adminToken for /admin/*, teacher token otherwise)
+// Attach token to every request (adminToken for /admin/*, teacher token otherwise)
 API.interceptors.request.use(
   (req) => {
-    const isAdminReq = req.url?.startsWith("/admin");
-    const token = localStorage.getItem(isAdminReq ? "adminToken" : "token");
-    if (token) {
-      req.headers.Authorization = `Bearer ${token}`;
+    if (typeof localStorage !== "undefined") {
+      const isAdminReq = req.url?.startsWith("/admin");
+      const token = localStorage.getItem(isAdminReq ? "adminToken" : "token");
+      if (token) {
+        req.headers.Authorization = `Bearer ${token}`;
+      }
     }
     return req;
   },
   (error) => Promise.reject(error)
 );
 
-// 🔄 Intercept responses to handle authentication & sanitize error messages
+// Intercept responses to handle wake-up retries, blob JSON errors, auth & error messages
 API.interceptors.response.use(
   (response) => response,
   async (error) => {
     const config = error.config;
-    if (
-      config &&
-      !config._retried &&
-      (!error.response || error.response.status === 503)
-    ) {
-      config._retried = true;
-      await new Promise((r) => setTimeout(r, 1500));
+
+    if (shouldRetryRequest(error, 4)) {
+      config._retryCount = (config._retryCount || 0) + 1;
+      const delayMs = Math.min(5000, 1500 * config._retryCount);
+      await new Promise((r) => setTimeout(r, delayMs));
       return API(config);
+    }
+
+    // Parse JSON error bodies returned as Blob (e.g. responseType: "blob" Excel exports)
+    if (
+      typeof Blob !== "undefined" &&
+      error.response?.data instanceof Blob &&
+      error.response.data.type?.includes("json")
+    ) {
+      try {
+        const text = await error.response.data.text();
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === "object") {
+          error.response.data = parsed;
+        }
+      } catch {
+        // Leave Blob untouched if parsing fails; normalized below
+      }
     }
 
     if (error.response) {
@@ -46,35 +65,39 @@ API.interceptors.response.use(
 
       // 401 Unauthorized / Token Expiration
       if (status === 401) {
-        // If this is a Google OAuth error (not a JWT/session error), don't log the user out.
-        // The backend sets isGoogleAuthError: true for Google permission failures.
-        const isGoogleAuthError = error.response.data?.isGoogleAuthError === true;
-        const isAdminReq = error.config?.url?.startsWith("/admin");
+        const isPublicAuth = isPublicAuthEndpoint(config?.url);
 
-        if (isAdminReq) {
-          localStorage.removeItem("adminToken");
-          localStorage.removeItem("adminUser");
-          window.dispatchEvent(new Event("adminAuthChange"));
-        } else if (!isGoogleAuthError) {
-          // Only wipe session and redirect for real JWT expiry / missing token
-          localStorage.removeItem("token");
-          localStorage.removeItem("teacher");
-          localStorage.removeItem("googleStatus");
-          window.dispatchEvent(new Event("authChange")); // Navbar listens → redirects to login
-        }
+        if (!isPublicAuth) {
+          // If this is a Google OAuth error (not a JWT/session error), don't log the user out.
+          const isGoogleAuthError = error.response.data?.isGoogleAuthError === true;
+          const isAdminReq = error.config?.url?.startsWith("/admin");
 
-        const isAuthMsg =
-          !rawMsg ||
-          rawMsg === "No token provided" ||
-          rawMsg === "Invalid token" ||
-          rawMsg === "Teacher not found" ||
-          rawMsg.toLowerCase().includes("token") ||
-          rawMsg.toLowerCase().includes("jwt") ||
-          rawMsg.toLowerCase().includes("unauthorized") ||
-          (rawMsg.toLowerCase().includes("auth") && !isGoogleAuthError);
+          if (typeof localStorage !== "undefined" && typeof window !== "undefined") {
+            if (isAdminReq) {
+              localStorage.removeItem("adminToken");
+              localStorage.removeItem("adminUser");
+              window.dispatchEvent(new Event("adminAuthChange"));
+            } else if (!isGoogleAuthError) {
+              localStorage.removeItem("token");
+              localStorage.removeItem("teacher");
+              localStorage.removeItem("googleStatus");
+              window.dispatchEvent(new Event("authChange"));
+            }
+          }
 
-        if (isAuthMsg && !isGoogleAuthError) {
-          rawMsg = "Your session has expired. Please log in again to continue.";
+          const isAuthMsg =
+            !rawMsg ||
+            rawMsg === "No token provided" ||
+            rawMsg === "Invalid token" ||
+            rawMsg === "Teacher not found" ||
+            rawMsg.toLowerCase().includes("token") ||
+            rawMsg.toLowerCase().includes("jwt") ||
+            rawMsg.toLowerCase().includes("unauthorized") ||
+            (rawMsg.toLowerCase().includes("auth") && !isGoogleAuthError);
+
+          if (isAuthMsg && !isGoogleAuthError) {
+            rawMsg = "Your session has expired. Please log in again to continue.";
+          }
         }
       } else if (status === 403) {
         if (!rawMsg || rawMsg === "Not allowed" || rawMsg === "Not authorized") {
@@ -82,7 +105,8 @@ API.interceptors.response.use(
         }
       } else if (status === 404) {
         if (!rawMsg) {
-          rawMsg = "Endpoint not found (404). If you just added a feature, please restart your backend server.";
+          rawMsg =
+            "Endpoint not found (404). If you just added a feature, please restart your backend server.";
         }
       } else if (status >= 500) {
         if (!rawMsg || rawMsg.length > 150) {
@@ -93,10 +117,14 @@ API.interceptors.response.use(
       if (!error.response.data || typeof error.response.data !== "object") {
         error.response.data = {};
       }
-      error.response.data.message = rawMsg;
+      if (rawMsg || error.response.data.message === undefined) {
+        error.response.data.message = rawMsg;
+      }
     } else if (error.request) {
-      // Network failure / Server unreachable or 503 CORS block during Render wake-up
-      const networkMsg = "Server is waking up or unreachable. Please wait a few seconds and try again.";
+      const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+      const networkMsg = isOffline
+        ? "You appear to be offline. Please check your internet connection."
+        : "Server is waking up or unreachable. Please wait a few seconds and try again.";
       error.message = networkMsg;
       if (!error.response) {
         error.response = { data: { message: networkMsg }, status: 0 };

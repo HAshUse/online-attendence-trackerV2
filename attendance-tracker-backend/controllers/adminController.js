@@ -1,12 +1,21 @@
+import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import Teacher from "../models/Teacher.js";
 import Branch from "../models/Branch.js";
 import Class from "../models/Class.js";
 import Attendance from "../models/Attendance.js";
 import { getSheetUrl } from "../services/googleSheets.js";
+import { getISTDateKey } from "./classController.js";
+import { isValidObjectId } from "../utils/validation.js";
 
 const RECYCLE_RETENTION_DAYS = 14;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+const safeCompare = (a, b) => {
+  const hashA = crypto.createHash("sha256").update(String(a)).digest();
+  const hashB = crypto.createHash("sha256").update(String(b)).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+};
 
 const cascadeDeleteFacilitator = async (teacherId) => {
   const classes = await Class.find({ teacher: teacherId }).select("_id");
@@ -30,15 +39,15 @@ const purgeExpiredRecycleBin = async () => {
 const formatMonthLabel = (yyyyMm) => {
   if (!yyyyMm || yyyyMm.length < 7) return yyyyMm;
   const [y, m] = yyyyMm.split("-");
-  const d = new Date(Number(y), Number(m) - 1, 1);
+  const d = new Date(Date.UTC(Number(y), Number(m) - 1, 1));
   return isNaN(d.getTime())
     ? yyyyMm
-    : d.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+    : d.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 };
 
 /* POST /api/admin/login */
 export const adminLogin = async (req, res) => {
-  const { email, password } = req.body;
+  const { email, password } = req.body || {};
   const adminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
   const adminPassword = process.env.ADMIN_PASSWORD || "";
 
@@ -48,11 +57,14 @@ export const adminLogin = async (req, res) => {
     });
   }
 
-  if (!email || !password) {
+  if (typeof email !== "string" || typeof password !== "string" || !email.trim() || !password) {
     return res.status(400).json({ message: "Email and password are required." });
   }
 
-  if (email.trim().toLowerCase() !== adminEmail || password !== adminPassword) {
+  const emailMatches = safeCompare(email.trim().toLowerCase(), adminEmail);
+  const passwordMatches = safeCompare(password, adminPassword);
+
+  if (!emailMatches || !passwordMatches) {
     return res.status(401).json({ message: "Invalid admin credentials." });
   }
 
@@ -75,16 +87,41 @@ export const getAdminOverview = async (req, res) => {
     await purgeExpiredRecycleBin();
     const { month, facilitatorId } = req.query;
 
-    const [teachers, branches, allClasses, recycleBinCount] = await Promise.all([
-      Teacher.find({ deletedAt: null }).select("name email googleEmail googleAccessToken googleRefreshToken createdAt"),
-      Branch.find({ deletedAt: null }).populate("teacher", "name email googleEmail").sort({ createdAt: -1 }),
-      Class.find().select("className subject branch teacher classDate recordingUrl createdAt"),
+    if (facilitatorId && !isValidObjectId(facilitatorId)) {
+      return res.status(400).json({ message: "Invalid facilitator ID" });
+    }
+
+    const [teachers, branches, recycleBinCount] = await Promise.all([
+      Teacher.find({ deletedAt: null })
+        .select("name email googleEmail googleAccessToken googleRefreshToken createdAt")
+        .lean(),
+      Branch.find({ deletedAt: null })
+        .populate("teacher", "name email googleEmail")
+        .sort({ createdAt: -1 })
+        .lean(),
       Teacher.countDocuments({ deletedAt: { $ne: null } }),
     ]);
 
     const activeBranchIds = new Set(branches.map((b) => b._id.toString()));
     const activeTeacherIds = new Set(teachers.map((t) => t._id.toString()));
-    const activeClasses = allClasses.filter(
+
+    const branchObjectIds = branches.map((b) => b._id);
+    const teacherObjectIds = teachers.map((t) => t._id);
+
+    const classFilter = {
+      $and: [
+        { $or: [{ branch: { $in: branchObjectIds } }, { branch: null }, { branch: { $exists: false } }] },
+        facilitatorId
+          ? { teacher: facilitatorId }
+          : { $or: [{ teacher: { $in: teacherObjectIds } }, { teacher: null }, { teacher: { $exists: false } }] },
+      ],
+    };
+
+    const scopedActiveClasses = await Class.find(classFilter)
+      .select("className subject branch teacher classDate recordingUrl createdAt")
+      .lean();
+
+    const activeClasses = scopedActiveClasses.filter(
       (c) =>
         (!c.branch || activeBranchIds.has(c.branch.toString())) &&
         (!c.teacher || activeTeacherIds.has(c.teacher.toString()))
@@ -100,16 +137,17 @@ export const getAdminOverview = async (req, res) => {
 
     if (month) {
       scopedClasses = scopedClasses.filter((c) => {
-        const raw = c.classDate || (c.createdAt ? c.createdAt.toISOString().slice(0, 10) : "");
+        const raw = c.classDate || getISTDateKey(c.createdAt);
         return raw.slice(0, 7) === month;
       });
     }
 
     const scopedClassIds = scopedClasses.map((c) => c._id);
-    const attendance = await Attendance.find({ class: { $in: scopedClassIds } }).populate(
-      "student",
-      "fullName email college group"
-    );
+    const attendance = scopedClassIds.length > 0
+      ? await Attendance.find({ class: { $in: scopedClassIds } })
+          .populate("student", "fullName email college group")
+          .lean()
+      : [];
 
     const classToBranch = {};
     const classToTeacher = {};
@@ -138,7 +176,7 @@ export const getAdminOverview = async (req, res) => {
       const col = (a.student.college || "Unknown").trim();
       collegeCounts[col] = (collegeCounts[col] || 0) + 1;
 
-      const day = a.createdAt ? a.createdAt.toISOString().split("T")[0] : "";
+      const day = a.createdAt ? getISTDateKey(a.createdAt) : "";
       if (day) dailyTrendMap[day] = (dailyTrendMap[day] || 0) + 1;
 
       if (bId) {
@@ -250,6 +288,10 @@ export const getAdminBranchAnalytics = async (req, res) => {
     const { branchId } = req.params;
     const { month } = req.query;
 
+    if (!isValidObjectId(branchId)) {
+      return res.status(400).json({ message: "Invalid branch ID" });
+    }
+
     const branch = await Branch.findById(branchId).populate("teacher", "name email googleEmail");
     if (!branch) {
       return res.status(404).json({ message: "Branch not found" });
@@ -282,8 +324,8 @@ export const getAdminBranchAnalytics = async (req, res) => {
       const cId = a.class.toString();
       classJoinCount[cId] = (classJoinCount[cId] || 0) + 1;
 
-      const day = a.createdAt.toISOString().split("T")[0];
-      dailyTrend[day] = (dailyTrend[day] || 0) + 1;
+      const day = a.createdAt ? getISTDateKey(a.createdAt) : "";
+      if (day) dailyTrend[day] = (dailyTrend[day] || 0) + 1;
     });
 
     const collegeStats = Object.keys(collegeStudentMap).map((college) => ({
@@ -297,10 +339,11 @@ export const getAdminBranchAnalytics = async (req, res) => {
 
     const monthMap = {};
     const classMonthMap = {};
+    const currentISTMonth = getISTDateKey(new Date()).slice(0, 7);
 
     branchClasses.forEach((cls) => {
-      const rawDate = cls.classDate || (cls.createdAt ? cls.createdAt.toISOString().slice(0, 10) : "");
-      const monthKey = rawDate.slice(0, 7) || new Date().toISOString().slice(0, 7);
+      const rawDate = cls.classDate || getISTDateKey(cls.createdAt);
+      const monthKey = rawDate.slice(0, 7) || currentISTMonth;
       classMonthMap[cls._id.toString()] = monthKey;
       if (!monthMap[monthKey]) {
         monthMap[monthKey] = {
@@ -315,11 +358,11 @@ export const getAdminBranchAnalytics = async (req, res) => {
     });
 
     attendance.forEach((a) => {
-      const rawDate = a.createdAt ? a.createdAt.toISOString().slice(0, 10) : "";
+      const rawDate = getISTDateKey(a.createdAt);
       const monthKey =
         (a.class && classMonthMap[a.class.toString()]) ||
         rawDate.slice(0, 7) ||
-        new Date().toISOString().slice(0, 7);
+        currentISTMonth;
       if (!monthMap[monthKey]) {
         monthMap[monthKey] = {
           month: monthKey,
@@ -351,7 +394,7 @@ export const getAdminBranchAnalytics = async (req, res) => {
         (a) => (a.class && classMonthMap[a.class.toString()]) === month
       );
       filteredClassesCount = branchClasses.filter((c) => {
-        const raw = c.classDate || (c.createdAt ? c.createdAt.toISOString().slice(0, 10) : "");
+        const raw = c.classDate || getISTDateKey(c.createdAt);
         return raw.slice(0, 7) === month;
       }).length;
     }
@@ -432,6 +475,9 @@ export const getAdminBranchAnalytics = async (req, res) => {
 export const getAdminClassAttendance = async (req, res) => {
   try {
     const { classId } = req.params;
+    if (!isValidObjectId(classId)) {
+      return res.status(400).json({ message: "Invalid class ID" });
+    }
     const classDoc = await Class.findById(classId)
       .populate("teacher", "name email")
       .populate("branch", "name year");
@@ -454,6 +500,9 @@ export const getAdminClassAttendance = async (req, res) => {
 export const deleteFacilitator = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid facilitator ID" });
+    }
     const now = new Date();
     const teacher = await Teacher.findByIdAndUpdate(id, { $set: { deletedAt: now } }, { new: true });
     if (!teacher) {
@@ -472,24 +521,41 @@ export const getRecycleBin = async (req, res) => {
     await purgeExpiredRecycleBin();
     const deletedTeachers = await Teacher.find({ deletedAt: { $ne: null } })
       .select("name email deletedAt")
-      .sort({ deletedAt: -1 });
+      .sort({ deletedAt: -1 })
+      .lean();
 
-    const items = await Promise.all(
-      deletedTeachers.map(async (t) => {
-        const branches = await Branch.find({ teacher: t._id }).select("name year");
-        const ageDays = Math.floor((Date.now() - new Date(t.deletedAt).getTime()) / MS_PER_DAY);
-        const daysRemaining = Math.max(0, RECYCLE_RETENTION_DAYS - ageDays);
-        return {
-          _id: t._id,
-          name: t.name,
-          email: t.email,
-          deletedAt: t.deletedAt,
-          daysRemaining,
-          branchesCount: branches.length,
-          branchNames: branches.map((b) => b.name),
-        };
-      })
-    );
+    const teacherIds = deletedTeachers.map((t) => t._id);
+    const allBranches =
+      teacherIds.length > 0
+        ? await Branch.find({ teacher: { $in: teacherIds } })
+            .select("teacher name year")
+            .lean()
+        : [];
+
+    const branchesByTeacher = new Map();
+    for (const branch of allBranches) {
+      const tId = branch.teacher?.toString();
+      if (!tId) continue;
+      if (!branchesByTeacher.has(tId)) {
+        branchesByTeacher.set(tId, []);
+      }
+      branchesByTeacher.get(tId).push(branch);
+    }
+
+    const items = deletedTeachers.map((t) => {
+      const branches = branchesByTeacher.get(t._id.toString()) || [];
+      const ageDays = Math.floor((Date.now() - new Date(t.deletedAt).getTime()) / MS_PER_DAY);
+      const daysRemaining = Math.max(0, RECYCLE_RETENTION_DAYS - ageDays);
+      return {
+        _id: t._id,
+        name: t.name,
+        email: t.email,
+        deletedAt: t.deletedAt,
+        daysRemaining,
+        branchesCount: branches.length,
+        branchNames: branches.map((b) => b.name),
+      };
+    });
 
     res.json({ retentionDays: RECYCLE_RETENTION_DAYS, items });
   } catch (err) {
@@ -501,6 +567,9 @@ export const getRecycleBin = async (req, res) => {
 export const restoreFacilitator = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid facilitator ID" });
+    }
     const teacher = await Teacher.findByIdAndUpdate(id, { $set: { deletedAt: null } }, { new: true });
     if (!teacher) {
       return res.status(404).json({ message: "Facilitator not found" });
@@ -516,6 +585,9 @@ export const restoreFacilitator = async (req, res) => {
 export const permanentDeleteFacilitator = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid facilitator ID" });
+    }
     const teacher = await Teacher.findById(id);
     if (!teacher) {
       return res.status(404).json({ message: "Facilitator not found" });

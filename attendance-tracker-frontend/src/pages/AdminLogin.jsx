@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import API from "../services/api";
+import { extractApiErrorMessage } from "../utils/dateTimeHelpers";
 import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck } from "lucide-react";
 
 function AdminLogin() {
@@ -32,7 +33,7 @@ function AdminLogin() {
       localStorage.setItem("adminUser", JSON.stringify(res.data.admin));
       navigate("/admin");
     } catch (err) {
-      setError(err?.response?.data?.message || "Invalid admin credentials.");
+      setError(extractApiErrorMessage(err, "Invalid admin credentials."));
     } finally {
       setLoading(false);
     }
@@ -45,7 +46,7 @@ function AdminLogin() {
       <div className="w-full max-w-md relative z-10">
         <div className="text-center mb-6">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--primary-light)] border border-[var(--primary)]/20 text-[var(--primary)] text-xs font-semibold mb-3">
-            <ShieldCheck className="w-3.5 h-3.5" />
+            <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Admin Control Tower</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[var(--text-heading)] tracking-tight">
@@ -58,21 +59,32 @@ function AdminLogin() {
 
         <div className="rounded-3xl border border-[var(--border)] bg-[var(--card)] p-7 sm:p-9 shadow-[var(--shadow-lg)]">
           {error && (
-            <div className="mb-5 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-400 text-xs font-medium">
+            <div
+              role="alert"
+              className="mb-5 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-400 text-xs font-medium"
+            >
               {error}
             </div>
           )}
 
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
-              <label className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5">
+              <label
+                htmlFor="admin-email"
+                className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5"
+              >
                 Admin Email
               </label>
               <div className="relative">
-                <Mail className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Mail
+                  className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
                 <input
+                  id="admin-email"
                   type="email"
                   required
+                  autoComplete="email"
                   placeholder="admin@institution.edu"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -83,14 +95,22 @@ function AdminLogin() {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5">
+              <label
+                htmlFor="admin-password"
+                className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5"
+              >
                 Admin Password
               </label>
               <div className="relative">
-                <Lock className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Lock
+                  className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
                 <input
+                  id="admin-password"
                   type={showPassword ? "text" : "password"}
                   required
+                  autoComplete="current-password"
                   placeholder="••••••••"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -98,6 +118,7 @@ function AdminLogin() {
                 />
                 <button
                   type="button"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
                   onClick={() => setShowPassword(!showPassword)}
                   className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
                 >
