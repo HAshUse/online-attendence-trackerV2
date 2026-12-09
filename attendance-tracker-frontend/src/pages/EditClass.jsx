@@ -260,12 +260,6 @@ function EditClass() {
       }
     }
 
-    const startDateTime = new Date(`${form.classDate}T${form.startTime}:00+05:30`);
-    let endDateTime = new Date(`${form.classDate}T${form.endTime}:00+05:30`);
-    if (endDateTime <= startDateTime) {
-      endDateTime = new Date(endDateTime.getTime() + 24 * 60 * 60 * 1000);
-    }
-
     if (submitting) return;
     setSubmitting(true);
 
@@ -274,7 +268,8 @@ function EditClass() {
         `/classes/update/${id}`,
         {
           ...form,
-          meetLink: form.meetLink.trim(),
+          meetMode,
+          meetLink: meetMode === "auto" ? "" : form.meetLink.trim(),
           autoRecord,
           invitedGuests,
         },

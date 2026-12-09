@@ -15,6 +15,7 @@ import adminRoutes from "./routes/adminRoutes.js";
 
 export const createApp = () => {
   const app = express();
+  app.set("trust proxy", 1);
 
   // Security headers
   app.use((req, res, next) => {

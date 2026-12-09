@@ -43,11 +43,19 @@ export const registerTeacher = async (req, res) => {
     const hashedPassword = await bcrypt.hash(password, salt);
 
     // 4. Create teacher
-    const teacher = await Teacher.create({
-      name: name.trim(),
-      email: normalizedEmail,
-      password: hashedPassword
-    });
+    let teacher;
+    try {
+      teacher = await Teacher.create({
+        name: name.trim(),
+        email: normalizedEmail,
+        password: hashedPassword
+      });
+    } catch (createErr) {
+      if (createErr?.code === 11000) {
+        return res.status(400).json({ message: "Teacher already exists" });
+      }
+      throw createErr;
+    }
 
     // 5. Generate token for instant login
     const token = jwt.sign(

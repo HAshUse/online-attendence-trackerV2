@@ -1,25 +1,38 @@
 import { useEffect, useState, useCallback } from "react";
 import API from "../services/api";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import Toast from "../components/Toast";
 import {
   getISTDateKey,
   isSafeHttpUrl,
   extractApiErrorMessage,
 } from "../utils/dateTimeHelpers";
-import { Search, AlertCircle, RefreshCw } from "lucide-react";
+import {
+  Search,
+  AlertCircle,
+  RefreshCw,
+  Layers,
+  Calendar,
+  Download,
+  FileSpreadsheet,
+  ExternalLink,
+  X,
+} from "lucide-react";
 
 function OverallAttendance() {
   const [data, setData] = useState([]);
   const [collegeWise, setCollegeWise] = useState({});
   const [selectedCollege, setSelectedCollege] = useState("");
   const [availableMonths, setAvailableMonths] = useState([]);
+  const [branches, setBranches] = useState([]);
   const [branchName, setBranchName] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
+  const [expandedRows, setExpandedRows] = useState({});
 
   const { branchId } = useParams();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [selectedMonth, setSelectedMonth] = useState(() => searchParams.get("month") || "");
 
@@ -31,6 +44,14 @@ function OverallAttendance() {
 
   const showToast = useCallback((message, type = "success", title = "", actionUrl = null) => {
     setToast({ message, type, title, actionUrl, id: Date.now() });
+  }, []);
+
+  useEffect(() => {
+    API.get("/branches/my")
+      .then((res) => {
+        if (Array.isArray(res.data)) setBranches(res.data);
+      })
+      .catch(() => {});
   }, []);
 
   /* ================= FETCH BRANCH & AVAILABLE MONTHS ================= */
@@ -295,85 +316,138 @@ function OverallAttendance() {
         </div>
       </div>
 
-      {/* ACTION BAR */}
-      <div className="flex flex-wrap items-center gap-2.5 mb-6">
-        {/* Month Filter Dropdown */}
-        <select
-          aria-label="Filter attendance by month"
-          value={selectedMonth}
-          onChange={(e) => handleMonthChange(e.target.value)}
-          className="min-w-[170px] h-10 px-3 py-1.5 rounded-lg border-[1.5px] border-[var(--border)] bg-[var(--card)] text-[var(--text)] text-sm outline-none cursor-pointer transition-all duration-200 focus:border-[var(--border-focus)] focus:ring-2 focus:ring-indigo-500/20"
-        >
-          <option value="">🗓️ All Months</option>
-          {availableMonths.map((m) => (
-            <option key={m.key} value={m.key}>
-              🗓️ {m.label}
-            </option>
-          ))}
-        </select>
+      {/* UNIFIED FILTER & EXPORT TOOLBAR */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 mb-6 p-3.5 rounded-2xl bg-[var(--card)] border border-[var(--border)] shadow-xs">
+        {/* LEFT: SCOPE FILTERS */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {branches.length > 0 && (
+            <div className="relative flex items-center">
+              <Layers
+                className="w-3.5 h-3.5 text-[var(--primary)] absolute left-3 pointer-events-none"
+                aria-hidden="true"
+              />
+              <select
+                aria-label="Select branch"
+                value={branchId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  if (nextId && nextId !== branchId) {
+                    setSelectedCollege("");
+                    setSelectedMonth("");
+                    setCreatedSheetUrl(null);
+                    navigate(`/overall-attendance/${nextId}`);
+                  }
+                }}
+                className="min-w-[180px] h-9 pl-8 pr-7 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] text-xs font-semibold outline-none cursor-pointer transition-colors hover:border-[var(--border-focus)] focus:border-[var(--border-focus)]"
+              >
+                {branches.map((b) => (
+                  <option key={b._id} value={b._id}>
+                    {b.name}{b.year ? ` (${b.year})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
-        <button
-          type="button"
-          className="px-4 py-2.5 rounded-lg bg-[var(--primary)] text-white text-xs sm:text-sm font-semibold transition-all duration-200 hover:bg-[var(--primary-hover)] hover:-translate-y-0.5 hover:shadow-lg hover:shadow-indigo-500/25 active:scale-95 cursor-pointer inline-flex items-center gap-1.5"
-          onClick={exportExcel}
-        >
-          📥 {selectedMonth ? "Export Month Excel" : "Export Excel"}
-        </button>
+          <div className="relative flex items-center">
+            <Calendar
+              className="w-3.5 h-3.5 text-[var(--subtext)] absolute left-3 pointer-events-none"
+              aria-hidden="true"
+            />
+            <select
+              aria-label="Filter attendance by month"
+              value={selectedMonth}
+              onChange={(e) => handleMonthChange(e.target.value)}
+              className="min-w-[155px] h-9 pl-8 pr-7 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] text-xs font-semibold outline-none cursor-pointer transition-colors hover:border-[var(--border-focus)] focus:border-[var(--border-focus)]"
+            >
+              <option value="">All Months</option>
+              {availableMonths.map((m) => (
+                <option key={m.key} value={m.key}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
 
-        <button
-          type="button"
-          className="px-4 py-2.5 rounded-lg bg-[#0f9d58] hover:bg-[#0b8043] text-white text-xs sm:text-sm font-semibold transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-emerald-600/30 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none inline-flex items-center gap-1.5 cursor-pointer"
-          onClick={exportGoogleSheet}
-          disabled={exportingSheet || data.length === 0}
-        >
-          {exportingSheet
-            ? "Creating Sheet..."
-            : selectedMonth
-            ? "📊 Export Month Google Sheet"
-            : "📊 Export to Google Sheets"}
-        </button>
+          {selectedMonth && (
+            <button
+              type="button"
+              onClick={() => handleMonthChange("")}
+              className="h-9 px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-[var(--subtext)] hover:text-rose-400 hover:border-rose-500/30 text-xs font-semibold cursor-pointer transition-colors inline-flex items-center gap-1"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Clear</span>
+            </button>
+          )}
+        </div>
 
-        {isSafeHttpUrl(createdSheetUrl) && (
-          <a
-            href={createdSheetUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-emerald-600/30 active:scale-95 inline-flex items-center gap-1.5 no-underline cursor-pointer animate-[fadeIn_0.2s_ease-out]"
-          >
-            📊 View Created Sheet ↗
-          </a>
-        )}
-
-        <select
-          aria-label="Select college to export"
-          value={selectedCollege}
-          onChange={(e) => setSelectedCollege(e.target.value)}
-          className="min-w-[180px] h-10 px-3 py-1.5 rounded-lg border-[1.5px] border-[var(--border)] bg-[var(--card)] text-[var(--text)] text-sm outline-none cursor-pointer transition-all duration-200 focus:border-[var(--border-focus)] focus:ring-2 focus:ring-indigo-500/20"
-        >
-          <option value="">Select College</option>
-          {Object.keys(collegeWise).sort().map((college) => (
-            <option key={college} value={college}>{college}</option>
-          ))}
-        </select>
-
-        <button
-          type="button"
-          className="px-4 py-2.5 rounded-lg bg-[var(--primary)] text-white text-xs sm:text-sm font-semibold transition-all duration-200 hover:bg-[var(--primary-hover)] hover:-translate-y-0.5 hover:shadow-lg hover:shadow-indigo-500/25 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none cursor-pointer inline-flex items-center gap-1.5"
-          disabled={!selectedCollege}
-          onClick={exportCollegeExcel}
-        >
-          Export College
-        </button>
-
-        {selectedMonth && (
+        {/* RIGHT: EXPORT ACTIONS */}
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => handleMonthChange("")}
-            className="px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--subtext)] hover:text-[var(--danger)] text-xs font-semibold cursor-pointer transition-all inline-flex items-center gap-1"
+            className="h-9 px-3.5 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-semibold transition-all active:scale-95 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+            onClick={exportExcel}
           >
-            ✕ Clear Month Filter
+            <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{selectedMonth ? "Export Month Excel" : "Export Excel"}</span>
           </button>
-        )}
+
+          <button
+            type="button"
+            className="h-9 px-3.5 rounded-xl bg-[#0f9d58] hover:bg-[#0b8043] text-white text-xs font-semibold transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            onClick={exportGoogleSheet}
+            disabled={exportingSheet || data.length === 0}
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {exportingSheet
+                ? "Creating Sheet..."
+                : selectedMonth
+                ? "Export Month Sheet"
+                : "Export to Sheets"}
+            </span>
+          </button>
+
+          {isSafeHttpUrl(createdSheetUrl) && (
+            <a
+              href={createdSheetUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="h-9 px-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 hover:bg-emerald-500/25 text-emerald-400 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 no-underline whitespace-nowrap"
+            >
+              <span>View Sheet</span>
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            </a>
+          )}
+
+          {/* PAIRED COLLEGE EXPORT CONTROL */}
+          <div className="inline-flex items-center h-9 rounded-xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden">
+            <select
+              aria-label="Select college to export"
+              value={selectedCollege}
+              onChange={(e) => setSelectedCollege(e.target.value)}
+              className="h-full max-w-[175px] px-3 bg-transparent text-[var(--text)] text-xs font-semibold outline-none cursor-pointer"
+            >
+              <option value="">Select College</option>
+              {Object.keys(collegeWise).sort().map((college) => (
+                <option key={college} value={college}>{college}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className={`h-full px-3 border-l border-[var(--border)] text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                selectedCollege
+                  ? "bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white cursor-pointer"
+                  : "bg-transparent text-[var(--subtext)] opacity-55 cursor-not-allowed"
+              }`}
+              disabled={!selectedCollege}
+              onClick={exportCollegeExcel}
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Export</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* LOADING / ERROR STATES */}
@@ -429,16 +503,38 @@ function OverallAttendance() {
                       </td>
                     </tr>
                   ) : (
-                    filteredData.map((s, i) => (
-                      <tr key={s.email || i} className="hover:bg-[var(--bg-secondary)] transition-colors duration-150">
-                        <td className="px-4 py-3.5 text-sm font-medium text-[var(--text)]">{s.fullName}</td>
-                        <td className="px-4 py-3.5 text-sm text-[var(--subtext)]">{s.email}</td>
-                        <td className="px-4 py-3.5 text-sm text-[var(--text)]">{s.group}</td>
-                        <td className="px-4 py-3.5 text-sm text-[var(--text)]">{s.college}</td>
-                        <td className="px-4 py-3.5 text-sm font-bold text-[var(--text)]">{s.totalClassesJoined}</td>
-                        <td className="px-4 py-3.5 text-sm text-[var(--subtext)]">{(s.classes || []).join(", ")}</td>
-                      </tr>
-                    ))
+                    filteredData.map((s, i) => {
+                      const rowKey = s.email || String(i);
+                      const classList = s.classes || [];
+                      const isExpanded = !!expandedRows[rowKey];
+                      const hasMore = classList.length > 2;
+                      const visibleClasses = isExpanded ? classList : classList.slice(0, 2);
+
+                      return (
+                        <tr key={rowKey} className="hover:bg-[var(--bg-secondary)] transition-colors duration-150">
+                          <td className="px-4 py-3.5 text-sm font-medium text-[var(--text)]">{s.fullName}</td>
+                          <td className="px-4 py-3.5 text-sm text-[var(--subtext)]">{s.email}</td>
+                          <td className="px-4 py-3.5 text-sm text-[var(--text)]">{s.group}</td>
+                          <td className="px-4 py-3.5 text-sm text-[var(--text)]">{s.college}</td>
+                          <td className="px-4 py-3.5 text-sm font-bold text-[var(--text)]">{s.totalClassesJoined}</td>
+                          <td className="px-4 py-3.5 text-sm text-[var(--subtext)] max-w-md">
+                            <span>{visibleClasses.join(", ")}</span>
+                            {hasMore && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedRows((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }))
+                                }
+                                aria-expanded={isExpanded}
+                                className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--primary-light)] text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white transition-colors cursor-pointer"
+                              >
+                                {isExpanded ? "Show less" : `+${classList.length - 2} more`}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

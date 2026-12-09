@@ -21,7 +21,6 @@ function ClassAttendance() {
   const navigate = useNavigate();
 
   const [attendance, setAttendance] = useState([]);
-  const [, setSummary] = useState([]);
   const [collegeStudents, setCollegeStudents] = useState({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -94,9 +93,8 @@ function ClassAttendance() {
     try {
       setLoading(true);
       setLoadError("");
-      const [attRes, sumRes, classRes] = await Promise.allSettled([
+      const [attRes, classRes] = await Promise.allSettled([
         API.get(`/attendance/class/${id}`),
-        API.get(`/attendance/summary/${id}`),
         API.get(`/classes/single/${id}`)
       ]);
 
@@ -109,9 +107,6 @@ function ClassAttendance() {
 
       if (attRes.status === "fulfilled") {
         setAttendance(attRes.value.data);
-      }
-      if (sumRes.status === "fulfilled") {
-        setSummary(sumRes.value.data);
       }
       if (classRes.status === "fulfilled") {
         setClassInfo(classRes.value.data);

@@ -18,26 +18,30 @@ export const getBranchAnalytics = async (req, res) => {
     const { branchId } = req.params;
     const { month } = req.query; // optional filter e.g. "2026-11"
     const teacherId = req.user._id;
+    const isAllBranches = branchId === "all";
 
-    if (!isValidObjectId(branchId)) {
+    if (!isAllBranches && !isValidObjectId(branchId)) {
       return res.status(400).json({ message: "Invalid branch ID" });
     }
 
     /* ================= 1. GET CURRENT BRANCH & ALL TEACHER BRANCHES ================= */
     const [branch, allTeacherBranches, allTeacherClasses] = await Promise.all([
-      Branch.findOne({ _id: branchId, teacher: teacherId, deletedAt: null }).select("name year"),
+      isAllBranches
+        ? Promise.resolve(null)
+        : Branch.findOne({ _id: branchId, teacher: teacherId, deletedAt: null }).select("name year"),
       Branch.find({ teacher: teacherId, deletedAt: null }).select("name year"),
       Class.find({ teacher: teacherId }),
     ]);
 
-    if (!branch) {
+    if (!isAllBranches && !branch) {
       return res.status(404).json({ message: "Branch not found" });
     }
 
-    /* ================= 2. CLASSES FOR CURRENT BRANCH ================= */
-    const branchClasses = allTeacherClasses.filter(
-      (c) => c.branch && c.branch.toString() === branchId.toString()
-    );
+    /* ================= 2. CLASSES FOR CURRENT SCOPE ================= */
+    const activeBranchIdSet = new Set(allTeacherBranches.map((b) => b._id.toString()));
+    const branchClasses = isAllBranches
+      ? allTeacherClasses.filter((c) => c.branch && activeBranchIdSet.has(c.branch.toString()))
+      : allTeacherClasses.filter((c) => c.branch && c.branch.toString() === branchId.toString());
     const branchClassIds = branchClasses.map((c) => c._id);
 
     /* ================= 3. ATTENDANCE FOR CURRENT BRANCH ================= */
@@ -50,6 +54,12 @@ export const getBranchAnalytics = async (req, res) => {
     const collegeStudentMap = {};
     const classJoinCount = {};
     const dailyTrend = {};
+    const dailyClassCount = {};
+
+    branchClasses.forEach((cls) => {
+      const day = cls.classDate || getISTDateKey(cls.createdAt);
+      if (day) dailyClassCount[day] = (dailyClassCount[day] || 0) + 1;
+    });
 
     attendance.forEach((a) => {
       if (!a.student) return;
@@ -94,11 +104,22 @@ export const getBranchAnalytics = async (req, res) => {
       students: collegeStudentMap[college].size,
     }));
 
-    const trend = Object.keys(dailyTrend)
+    const allTrendDates = new Set([...Object.keys(dailyTrend), ...Object.keys(dailyClassCount)]);
+    const trend = [...allTrendDates]
       .sort()
       .map((date) => ({
         date,
-        joins: dailyTrend[date],
+        joins: dailyTrend[date] || 0,
+        classesCount: dailyClassCount[date] || 0,
+      }));
+
+    const classStats = [...branchClasses]
+      .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0))
+      .map((c) => ({
+        classId: c._id,
+        className: c.className,
+        date: c.classDate || getISTDateKey(c.createdAt),
+        students: classJoinCount[c._id.toString()] || 0,
       }));
 
     /* ================= 5. MONTH-WISE ATTENDANCE ANALYSIS ================= */
@@ -181,6 +202,16 @@ export const getBranchAnalytics = async (req, res) => {
       }).length;
     }
 
+    const classToBranchScopeMap = {};
+    const branchFilteredClassCounts = {};
+    branchClasses.forEach((c) => {
+      const bId = c.branch ? c.branch.toString() : "";
+      classToBranchScopeMap[c._id.toString()] = bId;
+      if (!month || (c.classDate || getISTDateKey(c.createdAt)).slice(0, 7) === month) {
+        if (bId) branchFilteredClassCounts[bId] = (branchFilteredClassCounts[bId] || 0) + 1;
+      }
+    });
+
     const studentMap = {};
     filteredAttendance.forEach((a) => {
       if (!a.student) return;
@@ -197,8 +228,11 @@ export const getBranchAnalytics = async (req, res) => {
           completedCount: 0,
           leftEarlyCount: 0,
           lastSeenAt: a.createdAt,
+          _branchIds: new Set(),
         };
       }
+      const bId = a.class ? classToBranchScopeMap[a.class.toString()] : "";
+      if (bId) studentMap[sId]._branchIds.add(bId);
       studentMap[sId].attendedClasses++;
       studentMap[sId].totalDurationMins += a.durationMins || 0;
       if (a.exitStatus === "completed") studentMap[sId].completedCount++;
@@ -209,8 +243,11 @@ export const getBranchAnalytics = async (req, res) => {
     });
 
     const studentAnalytics = Object.values(studentMap)
-      .map((s) => {
-        const totalClassesForStudent = filteredClassesCount || 1;
+      .map(({ _branchIds, ...s }) => {
+        const branchScopedClasses = isAllBranches
+          ? [..._branchIds].reduce((sum, bId) => sum + (branchFilteredClassCounts[bId] || 0), 0)
+          : filteredClassesCount;
+        const totalClassesForStudent = branchScopedClasses || filteredClassesCount || 1;
         const attendanceRate = Math.min(100, Math.round((s.attendedClasses / totalClassesForStudent) * 100));
 
         let tier = "Champion";
@@ -228,9 +265,11 @@ export const getBranchAnalytics = async (req, res) => {
 
     /* ================= 7. BRANCH-WISE COMPARISON ANALYTICS ================= */
     const allTeacherClassIds = allTeacherClasses.map((c) => c._id);
-    const allTeacherAttendance = await Attendance.find({
-      class: { $in: allTeacherClassIds },
-    }).select("class student");
+    const allTeacherAttendance = isAllBranches
+      ? attendance
+      : await Attendance.find({
+          class: { $in: allTeacherClassIds },
+        }).select("class student").lean();
 
     const classToBranchMap = {};
     allTeacherClasses.forEach((c) => {
@@ -243,7 +282,9 @@ export const getBranchAnalytics = async (req, res) => {
       const bAtts = allTeacherAttendance.filter(
         (a) => a.class && classToBranchMap[a.class.toString()] === bIdStr
       );
-      const bUniqueStudents = new Set(bAtts.map((a) => (a.student ? a.student.toString() : ""))).size;
+      const bUniqueStudents = new Set(
+        bAtts.filter((a) => a.student).map((a) => (a.student._id || a.student).toString())
+      ).size;
 
       return {
         branchId: b._id,
@@ -253,14 +294,17 @@ export const getBranchAnalytics = async (req, res) => {
         totalStudents: bUniqueStudents,
         totalAttendances: bAtts.length,
         avgClassAttendance: bClasses.length > 0 ? Math.round(bAtts.length / bClasses.length) : 0,
-        isCurrent: bIdStr === branchId.toString(),
+        isCurrent: !isAllBranches && bIdStr === branchId.toString(),
       };
     }).sort((a, b) => b.totalAttendances - a.totalAttendances);
 
     /* ================= 8. UNIFIED RESPONSE ================= */
     res.json({
-      branchName: branch.name || "Branch",
-      branchYear: branch.year || "",
+      isAllBranches,
+      branchName: isAllBranches ? "All Branches" : branch.name || "Branch",
+      branchYear: isAllBranches
+        ? `${allTeacherBranches.length} ${allTeacherBranches.length === 1 ? "Branch" : "Branches"}`
+        : branch.year || "",
       totalClasses: branchClasses.length,
       totalStudents: uniqueStudents.size,
       totalJoinings: attendance.length,
@@ -268,9 +312,11 @@ export const getBranchAnalytics = async (req, res) => {
       collegeStats,
       topCollege,
       mostActiveClass: activeClass?.className || "N/A",
+      mostActiveClassCount: activeMax,
       dailyTrend: trend,
 
       // 🌟 Enhanced Analytics Dimensions
+      classStats,
       monthlyStats,
       studentAnalytics,
       branchComparison,

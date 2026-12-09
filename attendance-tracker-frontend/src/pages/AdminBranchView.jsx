@@ -61,7 +61,7 @@ function AdminBranchView() {
       const res = await API.get(`/admin/branches/${branchId}/analytics${q}`);
       setData(res.data);
     } catch (err) {
-      if (err?.response?.status === 401 || err?.response?.status === 403) {
+      if (err?.response?.status === 401) {
         navigate("/admin/login");
       } else {
         setLoadError(extractApiErrorMessage(err, "Failed to load branch analytics."));
@@ -78,6 +78,7 @@ function AdminBranchView() {
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === "Escape" && (classLoading || classModalData)) {
+        setClassLoading(false);
         setClassModalData(null);
       }
     };
@@ -253,9 +254,9 @@ function AdminBranchView() {
           </div>
           <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 flex items-center justify-between">
             <div>
-              <div className="text-xs text-[var(--subtext)] font-semibold">Total Attendances</div>
+              <div className="text-xs text-[var(--subtext)] font-semibold">Avg / Class</div>
               <div className="text-2xl font-extrabold text-[var(--text-heading)] mt-1">
-                {data.totalJoinings}
+                {data.totalClasses > 0 ? Math.round(data.totalJoinings / data.totalClasses) : 0}
               </div>
             </div>
             <TrendingUp className="w-5 h-5 text-amber-400" />
@@ -521,7 +522,13 @@ function AdminBranchView() {
           aria-labelledby="admin-class-modal-title"
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
         >
-          <div className="fixed inset-0" onClick={() => setClassModalData(null)} />
+          <div
+            className="fixed inset-0"
+            onClick={() => {
+              setClassLoading(false);
+              setClassModalData(null);
+            }}
+          />
           <div className="relative bg-[var(--card)] border border-[var(--border)] rounded-2xl p-6 max-w-3xl w-full max-h-[80vh] overflow-y-auto z-10 shadow-2xl">
             <div className="flex items-center justify-between mb-4">
               <h3
@@ -533,7 +540,10 @@ function AdminBranchView() {
               <button
                 type="button"
                 aria-label="Close modal"
-                onClick={() => setClassModalData(null)}
+                onClick={() => {
+                  setClassLoading(false);
+                  setClassModalData(null);
+                }}
                 className="p-1 rounded-lg text-[var(--subtext)] hover:text-[var(--text)] cursor-pointer"
               >
                 <X className="w-4 h-4" />

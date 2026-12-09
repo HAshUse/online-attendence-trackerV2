@@ -49,6 +49,7 @@ function Navbar() {
   const [toast, setToast] = useState(null);
 
   const { hasToken, hasAdminToken, authTeacher } = authState;
+  const isAdminRoute = location.pathname.startsWith("/admin") && hasAdminToken;
   const googleStatus = hasToken
     ? googleStatusState
     : { connected: false, googleEmail: null };
@@ -155,6 +156,7 @@ function Navbar() {
     localStorage.removeItem("token");
     localStorage.removeItem("teacher");
     localStorage.removeItem("googleStatus");
+    localStorage.removeItem("lastBranchId");
     setOpen(false);
     setGoogleStatus({ connected: false, googleEmail: null });
     setAuthState(readAuthSnapshot());
@@ -252,12 +254,12 @@ function Navbar() {
       {/* ACTIONS */}
       <div className="relative flex items-center gap-2 sm:gap-2.5" ref={profileRef}>
         {/* Navigation links if authenticated */}
-        {hasToken && (
+        {hasToken && !isAdminRoute && (
           <>
             <button
               type="button"
               onClick={() => navigate("/branches")}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--text)] text-xs font-semibold hover:border-[var(--border-focus)] hover:bg-[var(--card-hover)] transition-all cursor-pointer active:scale-95"
+              className="md:hidden inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--text)] text-xs font-semibold hover:border-[var(--border-focus)] hover:bg-[var(--card-hover)] transition-all cursor-pointer active:scale-95"
               title="Branches Overview"
               aria-label="Branches Overview"
             >
@@ -268,7 +270,7 @@ function Navbar() {
             <button
               type="button"
               onClick={() => navigate("/colleges")}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--text)] text-xs font-semibold hover:border-[var(--border-focus)] hover:bg-[var(--card-hover)] transition-all cursor-pointer active:scale-95"
+              className="md:hidden inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--text)] text-xs font-semibold hover:border-[var(--border-focus)] hover:bg-[var(--card-hover)] transition-all cursor-pointer active:scale-95"
               title="Colleges List"
               aria-label="Colleges List"
             >
@@ -294,7 +296,7 @@ function Navbar() {
         </button>
 
         {/* User Profile, Admin Controls, or Login */}
-        {hasToken && authTeacher ? (
+        {!isAdminRoute && hasToken && authTeacher ? (
           <div className="relative">
             <button
               type="button"

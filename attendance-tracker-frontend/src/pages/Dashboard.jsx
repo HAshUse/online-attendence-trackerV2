@@ -11,7 +11,6 @@ import {
 } from "../utils/dateTimeHelpers";
 import {
   Plus,
-  BarChart3,
   Copy,
   Check,
   Edit2,
@@ -20,8 +19,9 @@ import {
   Calendar,
   Clock,
   Video,
-  Download,
+  ExternalLink,
   ChevronRight,
+  Users,
   Sparkles,
   AlertCircle,
   RefreshCw,
@@ -146,25 +146,34 @@ function Dashboard() {
       });
   };
 
-  /* ================= EXPORT MONTH ================= */
-  const handleExportMonth = async (monthStr) => {
+  /* ================= EXPORT GOOGLE SHEET (MONTH-AWARE) ================= */
+  const handleExportGoogleSheet = async (monthStr) => {
+    let newTab = null;
+    try {
+      newTab = window.open("about:blank", "_blank");
+    } catch { /* ignore popup block */ }
+
     try {
       setExportingMonth(monthStr);
-      const res = await API.get(
-        `/attendance/overall/export/${branchId}?month=${monthStr}`,
-        { responseType: "blob", timeout: 60000 }
+      const isAll = !monthStr || monthStr === "ALL";
+      const res = await API.post(
+        `/attendance/export-google-sheet-overall/${branchId}`,
+        { month: isAll ? undefined : monthStr },
+        { timeout: 90000 }
       );
-      const url = window.URL.createObjectURL(new Blob([res.data]));
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", `${branchName || "branch"}_${monthStr}_attendance.xlsx`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
-      showToast(`Exported ${monthStr} register.`, "success", "Download Complete");
+      const safeUrl = isSafeHttpUrl(res.data?.sheetUrl) ? res.data.sheetUrl : null;
+      if (safeUrl) {
+        showToast("Google Sheet generated successfully!", "success", "Google Sheet", safeUrl);
+        if (newTab && !newTab.closed) {
+          newTab.location.href = safeUrl;
+        }
+      } else {
+        if (newTab && !newTab.closed) newTab.close();
+        showToast("Google Sheet created successfully!", "success", "Google Sheet");
+      }
     } catch (err) {
-      showToast(extractApiErrorMessage(err, "Failed to export month attendance."), "error");
+      if (newTab && !newTab.closed) newTab.close();
+      showToast(extractApiErrorMessage(err, "Failed to export to Google Sheets."), "error");
     } finally {
       setExportingMonth(null);
     }
@@ -227,8 +236,8 @@ function Dashboard() {
       : classes.filter((c) => getISTMonthKey(c) === selectedMonth);
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] px-4 py-8 sm:px-6 md:px-10 transition-colors duration-200">
-      <div className="max-w-6xl mx-auto">
+    <div className="min-h-screen bg-[var(--bg)] px-4 py-7 sm:px-6 md:px-8 transition-colors duration-200">
+      <div className="max-w-7xl mx-auto">
         {/* BREADCRUMB */}
         <div className="flex items-center gap-2 text-xs font-semibold text-[var(--subtext)] mb-4">
           <Link to="/branches" className="hover:text-[var(--primary)] transition-colors">
@@ -263,14 +272,6 @@ function Dashboard() {
             >
               <Video className="w-4 h-4 text-amber-400" />
               <span>{syncingRecordings ? "Syncing Sheet..." : "Recordings Sheet"}</span>
-            </button>
-
-            <button
-              onClick={() => navigate(`/branches/analytics/${branchId}`)}
-              className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] hover:border-[var(--border-focus)] text-[var(--text)] text-xs sm:text-sm font-semibold transition-all hover:bg-[var(--card-hover)] cursor-pointer"
-            >
-              <BarChart3 className="w-4 h-4 text-indigo-400" />
-              <span>Analytics Suite</span>
             </button>
 
             <button
@@ -323,16 +324,20 @@ function Dashboard() {
             })}
           </div>
 
-          {selectedMonth !== "ALL" && (
+          {classes.length > 0 && (
             <button
               type="button"
-              onClick={() => handleExportMonth(selectedMonth)}
+              onClick={() => handleExportGoogleSheet(selectedMonth)}
               disabled={exportingMonth === selectedMonth}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-semibold hover:bg-emerald-500/25 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
             >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
               <span>
-                {exportingMonth === selectedMonth ? "Exporting..." : `Download ${selectedMonth} Excel`}
+                {exportingMonth === selectedMonth
+                  ? "Exporting..."
+                  : selectedMonth === "ALL"
+                  ? "Google Sheets"
+                  : `Google Sheets (${selectedMonth})`}
               </span>
             </button>
           )}
@@ -385,7 +390,7 @@ function Dashboard() {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5">
             {filteredClasses.map((cls) => {
               const isAuto = cls.meetMode === "auto" || !!cls.meetLink?.includes("meet.google.com");
               const isExpired = cls.expiresAt && new Date(cls.expiresAt).getTime() <= Date.now();
@@ -517,6 +522,14 @@ function Dashboard() {
                       <div className="flex items-center gap-2">
                         <Clock className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
                         <span>{timeDisplay}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Users className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                        <span>
+                          {cls.expectedStudents > 0
+                            ? `${cls.attendanceCount ?? 0} / ${cls.expectedStudents} students joined`
+                            : `${cls.attendanceCount ?? 0} ${cls.attendanceCount === 1 ? "student" : "students"} joined`}
+                        </span>
                       </div>
                     </div>
                   </div>

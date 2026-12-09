@@ -3,6 +3,7 @@ import Class from "../models/Class.js";
 import Attendance from "../models/Attendance.js";
 import Branch from "../models/Branch.js";
 import Teacher from "../models/Teacher.js";
+import College from "../models/College.js";
 import { createMeetLink } from "../services/googleCalendar.js";
 import {
   isValidObjectId,
@@ -101,6 +102,9 @@ export const createClass = async (req, res) => {
       if (endDateTime <= startDateTime) {
         endDateTime = new Date(endDateTime.getTime() + 24 * 60 * 60 * 1000);
       }
+    } else if (classDate && startTime) {
+      startDateTime = parseISTDateTime(classDate, startTime);
+      endDateTime = new Date(startDateTime.getTime() + 2 * 60 * 60 * 1000);
     } else if (expiresAt) {
       startDateTime = new Date();
       endDateTime = new Date(expiresAt);
@@ -176,30 +180,42 @@ export const createClass = async (req, res) => {
       return res.status(400).json({ message: msg });
     }
 
-    // 🔢 ensure unique 6 digit code
-    let classCode;
-    let exists = true;
-
-    while (exists) {
-      classCode = Math.floor(100000 + Math.random() * 900000).toString();
-      exists = await Class.exists({ classCode });
+    const normalizedAccessType = accessType || "open";
+    if (!["open", "restricted"].includes(normalizedAccessType)) {
+      return res.status(400).json({ message: "Invalid accessType. Must be 'open' or 'restricted'." });
     }
 
-    const newClass = await Class.create({
-      className: String(className).trim(),
-      subject: String(subject).trim(),
-      meetLink: finalMeetLink,
-      classCode,
-      branch: branchId,
-      classDate: classDate || "",
-      startTime: startTime || "",
-      endTime: endTime || "",
-      expiresAt: endDateTime,
-      accessType: accessType || "open",
-      autoRecord: !!actualAutoRecord,
-      invitedGuests: Array.isArray(invitedGuests) ? invitedGuests : [],
-      teacher: req.user._id
-    });
+    // 🔢 ensure unique 6 digit code (retry on concurrent E11000 collision)
+    let newClass;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let classCode;
+      let exists = true;
+      while (exists) {
+        classCode = Math.floor(100000 + Math.random() * 900000).toString();
+        exists = await Class.exists({ classCode });
+      }
+
+      try {
+        newClass = await Class.create({
+          className: String(className).trim(),
+          subject: String(subject).trim(),
+          meetLink: finalMeetLink,
+          classCode,
+          branch: branchId,
+          classDate: classDate || "",
+          startTime: startTime || "",
+          endTime: endTime || "",
+          expiresAt: endDateTime,
+          accessType: normalizedAccessType,
+          autoRecord: !!actualAutoRecord,
+          invitedGuests: Array.isArray(invitedGuests) ? invitedGuests : [],
+          teacher: req.user._id
+        });
+        break;
+      } catch (createErr) {
+        if (createErr?.code !== 11000 || attempt === 2) throw createErr;
+      }
+    }
 
     res.status(201).json({
       ...newClass.toObject(),
@@ -231,9 +247,33 @@ export const getMyClasses = async (req, res) => {
 
     const classes = await Class.find(filter)
       .populate("branch", "name")
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
 
-    res.status(200).json(classes);
+    const classIds = classes.map((c) => c._id);
+    const [attCounts, collegeStrength] = await Promise.all([
+      classIds.length > 0
+        ? Attendance.aggregate([
+            { $match: { class: { $in: classIds } } },
+            { $group: { _id: "$class", count: { $sum: 1 } } },
+          ])
+        : [],
+      College.aggregate([
+        { $match: { isActive: true } },
+        { $group: { _id: null, total: { $sum: "$totalStudents" } } },
+      ]),
+    ]);
+
+    const countMap = Object.fromEntries(attCounts.map((a) => [a._id.toString(), a.count]));
+    const expectedStudents = collegeStrength[0]?.total || 0;
+
+    const enriched = classes.map((c) => ({
+      ...c,
+      attendanceCount: countMap[c._id.toString()] || 0,
+      expectedStudents,
+    }));
+
+    res.status(200).json(enriched);
 
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -306,7 +346,12 @@ export const updateClass = async (req, res) => {
 
     if (className && String(className).trim()) classDoc.className = String(className).trim();
     if (subject && String(subject).trim()) classDoc.subject = String(subject).trim();
-    if (accessType) classDoc.accessType = accessType;
+    if (accessType !== undefined) {
+      if (!["open", "restricted"].includes(accessType)) {
+        return res.status(400).json({ message: "Invalid accessType. Must be 'open' or 'restricted'." });
+      }
+      classDoc.accessType = accessType;
+    }
     if (autoRecord !== undefined) classDoc.autoRecord = !!autoRecord;
     if (Array.isArray(invitedGuests)) classDoc.invitedGuests = invitedGuests;
 
@@ -323,6 +368,13 @@ export const updateClass = async (req, res) => {
       classDoc.classDate = classDate;
       classDoc.startTime = startTime;
       classDoc.endTime = endTime;
+      classDoc.expiresAt = endDateTime;
+    } else if (classDate && startTime) {
+      startDateTime = parseISTDateTime(classDate, startTime);
+      endDateTime = new Date(startDateTime.getTime() + 2 * 60 * 60 * 1000);
+      classDoc.classDate = classDate;
+      classDoc.startTime = startTime;
+      classDoc.endTime = "";
       classDoc.expiresAt = endDateTime;
     } else if (expiresAt) {
       endDateTime = new Date(expiresAt);

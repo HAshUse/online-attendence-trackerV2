@@ -61,6 +61,7 @@ function App() {
                 <Route path="/dashboard" element={<Navigate to="/branches" replace />} />
                 <Route path="/dashboard/:branchId" element={<Dashboard />} />
                 <Route path="/branch/:branchId" element={<BranchDashboard />} />
+                <Route path="/analytics" element={<Navigate to="/branches/analytics/all" replace />} />
                 <Route path="/branches/analytics/:branchId" element={<BranchDashboard />} />
                 <Route path="/branch/analytics/:branchId" element={<BranchDashboard />} />
                 <Route path="/analytics/:branchId" element={<BranchDashboard />} />

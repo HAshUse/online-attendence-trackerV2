@@ -57,8 +57,8 @@ export const exportAttendance = async (req, res) => {
       Email: sanitizeSpreadsheetCell(record.student.email),
       Group: sanitizeSpreadsheetCell(record.student.group),
       College: sanitizeSpreadsheetCell(record.student.college),
-      Date: record.createdAt.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" }),
-      Time: record.createdAt.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" }),
+      Date: record.createdAt ? new Date(record.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" }) : "-",
+      Time: record.createdAt ? new Date(record.createdAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" }) : "-",
       LeftCallAt: record.leftAt ? new Date(record.leftAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" }) : "-",
       DurationMins: record.durationMins || 0,
       ExitStatus: record.exitStatus || "unknown",
@@ -68,7 +68,7 @@ export const exportAttendance = async (req, res) => {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Attendance");
 
-    const safeCollege = (college || "all").replace(/[^a-z0-9_\-]/gi, "_");
+    const safeCollege = (typeof college === "string" && college.trim() ? college : "all").replace(/[^a-z0-9_\-]/gi, "_");
     return sendExcelBuffer(res, workbook, "Attendance", `attendance_${safeCollege}.xlsx`);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -326,7 +326,7 @@ export const exportOverallToGoogleSheet = async (req, res) => {
     };
 
     let title = branch.name;
-    if (selectedMonth) {
+    if (typeof selectedMonth === "string" && /^\d{4}-\d{2}$/.test(selectedMonth)) {
       const [year, month] = selectedMonth.split("-");
       const monthLabel = new Date(Date.UTC(Number(year), Number(month) - 1, 1)).toLocaleDateString("en-IN", {
         month: "long",

@@ -1,12 +1,7 @@
 const activeStores = new Set();
 
-const defaultKeyGenerator = (req) => {
-  const forwarded = req.headers?.["x-forwarded-for"];
-  if (typeof forwarded === "string" && forwarded.trim()) {
-    return forwarded.split(",")[0].trim();
-  }
-  return req.ip || req.socket?.remoteAddress || "unknown";
-};
+const defaultKeyGenerator = (req) =>
+  req.ip || req.socket?.remoteAddress || "unknown";
 
 const pruneStore = (store, cutoff) => {
   for (const [key, timestamps] of store.entries()) {

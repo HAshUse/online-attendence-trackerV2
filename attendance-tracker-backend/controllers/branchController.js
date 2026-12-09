@@ -74,15 +74,17 @@ export const getMyBranches = async (req, res) => {
     let branches = await Branch.find({ teacher: req.user._id, deletedAt: null })
       .sort({ createdAt: 1 });
 
-    // Auto-seed default branches if teacher has no branches
+    // Auto-seed default branches atomically if teacher has no branches
     if (branches.length === 0) {
-      const branchesToCreate = DEFAULT_BRANCHES.map((b) => ({
-        name: b.name,
-        year: b.year,
-        teacher: req.user._id
-      }));
-
-      await Branch.insertMany(branchesToCreate);
+      await Promise.all(
+        DEFAULT_BRANCHES.map((b) =>
+          Branch.findOneAndUpdate(
+            { teacher: req.user._id, name: b.name, year: b.year, deletedAt: null },
+            { $setOnInsert: { name: b.name, year: b.year, teacher: req.user._id } },
+            { upsert: true, new: true }
+          )
+        )
+      );
       branches = await Branch.find({ teacher: req.user._id, deletedAt: null }).sort({ createdAt: 1 });
     }
 

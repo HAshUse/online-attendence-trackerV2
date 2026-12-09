@@ -102,8 +102,9 @@ export const aiCleanAndDispatchAttendance = async (req, res) => {
       stakeholderNotes: "Notes / Engagement Flag",
     };
 
-    const activeCols = selectedColumns.length > 0
-      ? selectedColumns
+    const colsArray = Array.isArray(selectedColumns) ? selectedColumns : [];
+    const activeCols = colsArray.length > 0
+      ? colsArray
       : ["sNo", "fullName", "email", "college", "group", "joinedAt", "leftAt", "durationMins", "status", "engagement", "stakeholderNotes"];
 
     const formattedRows = cleaned.records.map((r, i) => {

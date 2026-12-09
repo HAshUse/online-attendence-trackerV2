@@ -62,7 +62,7 @@ function AdminDashboard() {
       const res = await API.get(`/admin/overview${q ? `?${q}` : ""}`);
       setData(res.data);
     } catch (err) {
-      if (err?.response?.status === 401 || err?.response?.status === 403) {
+      if (err?.response?.status === 401) {
         navigate("/admin/login");
       } else {
         setLoadError(extractApiErrorMessage(err, "Failed to load Admin Control Tower overview."));
@@ -317,7 +317,10 @@ function AdminDashboard() {
               {kpis.totalClasses || 0}
             </div>
             <div className="text-[11px] text-[var(--subtext)] mt-1">
-              {kpis.totalAttendances || 0} total joins
+              {kpis.totalClasses > 0
+                ? Math.round((kpis.totalAttendances || 0) / kpis.totalClasses)
+                : 0}{" "}
+              avg / class
             </div>
           </div>
 

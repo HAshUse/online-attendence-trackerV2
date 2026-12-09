@@ -340,13 +340,18 @@ export const matchParticipantsToAttendance = (attendanceDocs, meetParticipants, 
       let latestLeave = matched.latestEndTime;
       let hasActiveSession = false;
 
+      const meetingEndMs = meetingEndTime ? new Date(meetingEndTime).getTime() : null;
+      const fallbackEndMs =
+        meetingEndMs && !Number.isNaN(meetingEndMs) && meetingEndMs < Date.now()
+          ? meetingEndMs
+          : Date.now();
+
       matched.sessions.forEach((s) => {
         const startMs = s.joinedAt ? s.joinedAt.getTime() : null;
         if (!s.leftAt) {
           hasActiveSession = true;
-          if (startMs) {
-            const nowMs = Date.now();
-            if (nowMs > startMs) intervals.push([startMs, nowMs]);
+          if (startMs && fallbackEndMs > startMs) {
+            intervals.push([startMs, fallbackEndMs]);
           }
         } else {
           const endMs = s.leftAt.getTime();

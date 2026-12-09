@@ -107,7 +107,7 @@ export const markAttendance = async (req, res) => {
     const student = await Student.findOneAndUpdate(
       { email: trimmedEmail },
       {
-        $set: {
+        $setOnInsert: {
           fullName: trimmedName,
           email: trimmedEmail,
           group: trimmedGroup,
@@ -278,41 +278,43 @@ export const syncClassMeetTelemetry = async (req, res) => {
     for (const rec of conferenceRecords) {
       try {
         const recordingInfo = await fetchMeetingRecordings(teacher, rec.name);
-        if (recordingInfo?.recordingUrl && recordingInfo.recordingUrl !== classDoc.recordingUrl) {
-          classDoc.recordingUrl = recordingInfo.recordingUrl;
-          classDoc.recordingFileId = recordingInfo.recordingFileId || "";
-          await classDoc.save();
+        if (recordingInfo?.recordingUrl) {
+          if (recordingInfo.recordingUrl !== classDoc.recordingUrl) {
+            classDoc.recordingUrl = recordingInfo.recordingUrl;
+            classDoc.recordingFileId = recordingInfo.recordingFileId || "";
+            await classDoc.save();
 
-          const teacherTokens = {
-            access_token: teacher.googleAccessToken,
-            refresh_token: teacher.googleRefreshToken,
-          };
+            const teacherTokens = {
+              access_token: teacher.googleAccessToken,
+              refresh_token: teacher.googleRefreshToken,
+            };
 
-          await makeDriveFilePublic(teacherTokens, classDoc.recordingFileId || classDoc.recordingUrl);
+            await makeDriveFilePublic(teacherTokens, classDoc.recordingFileId || classDoc.recordingUrl);
 
-          try {
-            const branch = await Branch.findById(classDoc.branch);
-            if ((teacher?.googleAccessToken || teacher?.googleRefreshToken) && branch) {
-              if (!branch.sheetId) {
-                branch.sheetId = await createBranchSheet(teacherTokens, branch.name);
-                await branch.save();
-              }
-              try {
-                await syncBranchRecordingsSheet(teacherTokens, branch.sheetId, classDoc);
-              } catch (sheetSyncErr) {
-                const errStr = `${sheetSyncErr.message || ""} ${sheetSyncErr.code || ""}`.toLowerCase();
-                if (errStr.includes("permission") || errStr.includes("not found") || sheetSyncErr.code === 403 || sheetSyncErr.code === 404) {
-                  console.warn(`[TelemetrySync] Branch sheet ${branch.sheetId} denied/missing. Creating fresh sheet...`);
+            try {
+              const branch = await Branch.findById(classDoc.branch);
+              if ((teacher?.googleAccessToken || teacher?.googleRefreshToken) && branch) {
+                if (!branch.sheetId) {
                   branch.sheetId = await createBranchSheet(teacherTokens, branch.name);
                   await branch.save();
+                }
+                try {
                   await syncBranchRecordingsSheet(teacherTokens, branch.sheetId, classDoc);
-                } else {
-                  throw sheetSyncErr;
+                } catch (sheetSyncErr) {
+                  const errStr = `${sheetSyncErr.message || ""} ${sheetSyncErr.code || ""}`.toLowerCase();
+                  if (errStr.includes("permission") || errStr.includes("not found") || sheetSyncErr.code === 403 || sheetSyncErr.code === 404) {
+                    console.warn(`[TelemetrySync] Branch sheet ${branch.sheetId} denied/missing. Creating fresh sheet...`);
+                    branch.sheetId = await createBranchSheet(teacherTokens, branch.name);
+                    await branch.save();
+                    await syncBranchRecordingsSheet(teacherTokens, branch.sheetId, classDoc);
+                  } else {
+                    throw sheetSyncErr;
+                  }
                 }
               }
+            } catch (sheetSyncErr) {
+              console.warn("Could not sync recording link to branch sheet:", sheetSyncErr.message);
             }
-          } catch (sheetSyncErr) {
-            console.warn("Could not sync recording link to branch sheet:", sheetSyncErr.message);
           }
           break;
         }
@@ -384,21 +386,10 @@ export const getAttendanceSummary = async (req, res) => {
       return res.status(404).json({ message: "Class not found or unauthorized" });
     }
 
-    const totalDays = await Attendance.aggregate([
-      { $match: { class: new mongoose.Types.ObjectId(classId) } },
-      {
-        $group: {
-          _id: {
-            $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "Asia/Kolkata" },
-          },
-        },
-      },
-    ]);
-
-    const totalClasses = totalDays.length;
-
     const attendance = await Attendance.find({ class: classId })
       .populate("student", "fullName email group college");
+
+    const totalClasses = attendance.length > 0 ? 1 : 0;
 
     const map = {};
 

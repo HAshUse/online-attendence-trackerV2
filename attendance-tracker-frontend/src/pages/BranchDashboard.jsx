@@ -13,44 +13,28 @@ import {
   BarChart3,
   AlertCircle,
   RefreshCw,
+  Download,
+  GraduationCap,
+  Layers,
 } from "lucide-react";
 import API from "../services/api";
+import Toast from "../components/Toast";
 import {
   PieChart,
   Pie,
   Cell,
   Tooltip,
   ResponsiveContainer,
-  AreaChart,
-  Area,
   XAxis,
   YAxis,
   CartesianGrid,
   BarChart,
   Bar,
+  LineChart,
+  Line,
 } from "recharts";
 
 const COLORS = ["#6366f1", "#22c55e", "#f97316", "#ef4444", "#14b8a6", "#eab308", "#8b5cf6", "#ec4899"];
-
-/* Custom Tooltip for Daily Attendance Area Chart */
-function CustomTrendTooltip({ active, payload, label }) {
-  if (active && payload && payload.length) {
-    return (
-      <div className="bg-[var(--card)] border border-[var(--border)] p-3 rounded-xl shadow-2xl backdrop-blur-md">
-        <p className="text-[11px] font-semibold text-[var(--subtext)] mb-1 flex items-center gap-1.5">
-          <Calendar className="w-3 h-3 text-[var(--primary)]" />
-          <span>{label}</span>
-        </p>
-        <p className="text-xs sm:text-sm font-extrabold text-[var(--text)] m-0 flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-indigo-500"></span>
-          <span>Attendances:</span>
-          <span className="text-indigo-400 font-black">{payload[0].value}</span>
-        </p>
-      </div>
-    );
-  }
-  return null;
-}
 
 /* Custom Tooltip for College Donut Chart */
 function CustomPieTooltip({ active, payload, total }) {
@@ -79,11 +63,13 @@ function CustomPieTooltip({ active, payload, total }) {
 /* Custom Tooltip for Month-wise Bar Chart */
 function CustomMonthlyTooltip({ active, payload, label }) {
   if (active && payload && payload.length) {
+    const classTitle = payload[0]?.payload?.className;
+    const headerText = classTitle ? `${classTitle} (${label})` : label;
     return (
       <div className="bg-[var(--card)] border border-[var(--border)] p-3.5 rounded-2xl shadow-2xl backdrop-blur-md min-w-[180px]">
         <p className="text-xs font-bold text-[var(--text)] mb-2.5 flex items-center gap-1.5 border-b border-[var(--border)] pb-2">
-          <Calendar className="w-3.5 h-3.5 text-indigo-400" />
-          <span>{label}</span>
+          <Calendar className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+          <span className="truncate">{headerText}</span>
         </p>
         <div className="space-y-2">
           {payload.map((entry, idx) => (
@@ -100,6 +86,52 @@ function CustomMonthlyTooltip({ active, payload, label }) {
               </span>
             </div>
           ))}
+          {payload[0]?.payload?.classesCount !== undefined && (
+            <div className="flex items-center justify-between text-xs gap-3">
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-[#22c55e]" />
+                <span className="text-[var(--subtext)]">Classes Conducted:</span>
+              </div>
+              <span className="font-extrabold text-[var(--text)] text-sm">
+                {payload[0].payload.classesCount}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return null;
+}
+
+/* Custom Tooltip for Branch Comparison Chart */
+function CustomBranchTooltip({ active, payload }) {
+  if (active && payload && payload.length) {
+    const b = payload[0]?.payload;
+    if (!b) return null;
+    return (
+      <div className="bg-[var(--card)] border border-[var(--border)] p-3.5 rounded-2xl shadow-2xl backdrop-blur-md min-w-[200px]">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-2 mb-2">
+          <span className="text-xs font-bold text-[var(--text)] truncate">{b.branchName}</span>
+          {b.isCurrent && (
+            <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">
+              Current
+            </span>
+          )}
+        </div>
+        <div className="space-y-1.5 text-xs">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[var(--subtext)]">Total Students:</span>
+            <span className="font-extrabold text-indigo-400">{b.totalStudents}</span>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[var(--subtext)]">Avg / Class:</span>
+            <span className="font-extrabold text-emerald-400">{b.avgClassAttendance}</span>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[var(--subtext)]">Classes Conducted:</span>
+            <span className="font-extrabold text-[var(--text)]">{b.totalClasses}</span>
+          </div>
         </div>
       </div>
     );
@@ -115,12 +147,44 @@ function BranchDashboard() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [activeTab, setActiveTab] = useState("overview"); // "overview" | "monthly" | "students" | "branches"
-  
+
   // Student filter controls
   const [studentSearch, setStudentSearch] = useState("");
   const [selectedCollegeFilter, setSelectedCollegeFilter] = useState("ALL");
   const [selectedTierFilter, setSelectedTierFilter] = useState("ALL");
   const [selectedMonthFilter, setSelectedMonthFilter] = useState("");
+  const [branchMetric, setBranchMetric] = useState("totalStudents");
+  const [exporting, setExporting] = useState(false);
+  const [toast, setToast] = useState(null);
+
+  const showToast = (message, type = "info", title = "") => {
+    setToast({ message, type, title, id: Date.now() });
+  };
+
+  const handleExtractAttendance = async () => {
+    try {
+      setExporting(true);
+      const query = selectedMonthFilter ? `?month=${selectedMonthFilter}` : "";
+      const res = await API.get(
+        `/attendance/overall/export/${branchId}${query}`,
+        { responseType: "blob", timeout: 60000 }
+      );
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement("a");
+      link.href = url;
+      const suffix = selectedMonthFilter || "all";
+      link.setAttribute("download", `${data?.branchName || "branch"}_${suffix}_attendance.xlsx`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+      showToast("Attendance register downloaded.", "success", "Extract Complete");
+    } catch (err) {
+      showToast(extractApiErrorMessage(err, "Failed to extract attendance."), "error");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   /* ================= FETCH ANALYTICS ================= */
   const fetchAnalytics = useCallback(async (monthQuery = "") => {
@@ -131,6 +195,7 @@ function BranchDashboard() {
       const res = await API.get(url);
 
       setData({
+        isAllBranches: Boolean(res.data.isAllBranches),
         branchName: res.data.branchName || "Branch",
         branchYear: res.data.branchYear || "",
         totalClasses: res.data.totalClasses || 0,
@@ -139,7 +204,9 @@ function BranchDashboard() {
         collegeStats: res.data.collegeStats || [],
         topCollege: res.data.topCollege || null,
         mostActiveClass: res.data.mostActiveClass || null,
+        mostActiveClassCount: res.data.mostActiveClassCount ?? 0,
         dailyTrend: res.data.dailyTrend || [],
+        classStats: res.data.classStats || [],
         monthlyStats: res.data.monthlyStats || [],
         studentAnalytics: res.data.studentAnalytics || [],
         branchComparison: res.data.branchComparison || [],
@@ -203,7 +270,6 @@ function BranchDashboard() {
 
   const hasCollegeData = data.collegeStats && data.collegeStats.length > 0;
   const hasDailyData = data.dailyTrend && data.dailyTrend.length > 0;
-  const hasMonthlyData = data.monthlyStats && data.monthlyStats.length > 0;
   const hasStudentData = data.studentAnalytics && data.studentAnalytics.length > 0;
   const totalCollegeStudents = data.collegeStats.reduce((acc, curr) => acc + (curr.students || 0), 0) || 1;
 
@@ -230,49 +296,92 @@ function BranchDashboard() {
           Branches
         </Link>
         <ChevronRight className="w-3.5 h-3.5" />
-        <Link to={`/dashboard/${branchId}`} className="hover:text-[var(--primary)] transition-colors">
-          {data.branchName}
-        </Link>
+        {data.isAllBranches ? (
+          <span className="text-[var(--subtext)]">All Branches</span>
+        ) : (
+          <Link to={`/dashboard/${branchId}`} className="hover:text-[var(--primary)] transition-colors">
+            {data.branchName}
+          </Link>
+        )}
         <ChevronRight className="w-3.5 h-3.5" />
         <span className="text-[var(--text)]">Analytics Suite</span>
       </div>
 
       {/* HEADER */}
-      <div className="flex items-start sm:items-center justify-between mb-6 gap-4 flex-col sm:flex-row flex-wrap">
+      <div className="flex items-start sm:items-center justify-between mb-6 gap-4 flex-col lg:flex-row flex-wrap">
         <div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <h2 className="text-2xl sm:text-[26px] font-extrabold text-[var(--text)] tracking-tight m-0">
-              {data.branchName} Analytics
+              {data.isAllBranches ? "All Branches Analytics" : `${data.branchName} Analytics`}
             </h2>
             {data.branchYear && (
-              <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-[var(--primary-light)] text-[var(--primary)] border border-indigo-500/20">
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[var(--primary-light)] text-[var(--primary)] border border-indigo-500/20">
                 {data.branchYear}
               </span>
             )}
           </div>
           <p className="text-[13px] text-[var(--subtext)] mt-1">
-            Month-wise attendance trends, student metrics, and cross-branch analytics
+            {data.isAllBranches
+              ? "Aggregated attendance trends, student engagement, and branch-level performance across your workspace"
+              : "Month-wise attendance trends, student metrics, and cross-branch analytics"}
           </p>
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
-          <button
-            className="py-2 px-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)] hover:bg-[var(--card-hover)] text-[var(--text)] text-xs font-semibold cursor-pointer transition-all"
-            onClick={() => navigate(`/overall-attendance/${branchId}`)}
-          >
-            📋 Overall Register
-          </button>
-          <button
-            className="py-2 px-4 rounded-xl cursor-pointer font-semibold text-xs sm:text-sm transition-all duration-200 inline-flex items-center gap-1.5 bg-gradient-to-br from-[var(--primary)] to-purple-600 text-white shadow-md hover:-translate-y-0.5"
-            onClick={() => navigate(`/dashboard/${branchId}`)}
-          >
-            Manage Classes →
-          </button>
+          {/* BRANCH SCOPE SELECTOR */}
+          <div className="relative flex items-center">
+            <Layers
+              className="w-3.5 h-3.5 text-[var(--primary)] absolute left-3 pointer-events-none"
+              aria-hidden="true"
+            />
+            <select
+              aria-label="Select branch analytics scope"
+              value={branchId}
+              onChange={(e) => {
+                setSelectedCollegeFilter("ALL");
+                navigate(`/branches/analytics/${e.target.value}`);
+              }}
+              className="pl-8 pr-8 py-2 rounded-xl border border-[var(--border)] bg-[var(--card)] hover:border-[var(--border-focus)] text-xs font-semibold text-[var(--text)] outline-none cursor-pointer transition-colors"
+            >
+              <option value="all">
+                All Branches ({data.branchComparison?.length || 0})
+              </option>
+              {[...(data.branchComparison || [])]
+                .sort((a, b) => a.branchName.localeCompare(b.branchName))
+                .map((b) => (
+                  <option key={b.branchId} value={b.branchId}>
+                    {b.branchName}{b.year ? ` (${b.year})` : ""}
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          {!data.isAllBranches && (
+            <>
+              <button
+                type="button"
+                disabled={exporting}
+                className="py-2 px-3.5 rounded-xl border border-emerald-500/30 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-xs font-semibold cursor-pointer transition-all inline-flex items-center gap-1.5 disabled:opacity-50"
+                onClick={handleExtractAttendance}
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{exporting ? "Extracting..." : "Extract Attendance"}</span>
+              </button>
+
+              <button
+                type="button"
+                className="py-2 px-4 rounded-xl cursor-pointer font-semibold text-xs sm:text-sm transition-all duration-200 inline-flex items-center gap-1.5 bg-gradient-to-br from-[var(--primary)] to-purple-600 text-white shadow-md hover:-translate-y-0.5"
+                onClick={() => navigate(`/dashboard/${branchId}`)}
+              >
+                Manage Classes →
+              </button>
+            </>
+          )}
         </div>
       </div>
 
       {/* TOP STATS CARDS */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-4 mb-6">
         <div className="bg-[var(--card)] rounded-2xl border border-[var(--border)] p-4 shadow-sm flex items-center gap-3.5 hover:border-[var(--border-focus)] transition-all">
           <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 bg-indigo-500/15 border border-indigo-500/25 text-indigo-400">
             <BookOpen className="w-5 h-5" />
@@ -298,8 +407,10 @@ function BranchDashboard() {
             <Zap className="w-5 h-5" />
           </div>
           <div className="flex-1 min-w-0">
-            <h3 className="text-[11px] font-bold text-[var(--subtext)] uppercase tracking-wider mb-0.5">Attendances</h3>
-            <p className="text-xl font-black text-[var(--text)] m-0">{data.totalJoinings}</p>
+            <h3 className="text-[11px] font-bold text-[var(--subtext)] uppercase tracking-wider mb-0.5">Avg / Class</h3>
+            <p className="text-xl font-black text-[var(--text)] m-0">
+              {data.totalClasses > 0 ? Math.round(data.totalJoinings / data.totalClasses) : 0}
+            </p>
           </div>
         </div>
 
@@ -319,7 +430,9 @@ function BranchDashboard() {
           </div>
           <div className="flex-1 min-w-0">
             <h3 className="text-[11px] font-bold text-[var(--subtext)] uppercase tracking-wider mb-0.5">Active Class</h3>
-            <p className="text-xs font-bold text-[var(--text)] m-0 truncate">{data.mostActiveClass || "No Activity"}</p>
+            <p className="text-xl font-black text-[var(--text)] m-0" title={data.mostActiveClass || undefined}>
+              {data.mostActiveClassCount > 0 ? `${data.mostActiveClassCount} Students` : "No Activity"}
+            </p>
           </div>
         </div>
       </div>
@@ -334,65 +447,65 @@ function BranchDashboard() {
           type="button"
           role="tab"
           aria-selected={activeTab === "overview"}
-          className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border-0 ${
-            activeTab === "overview"
-              ? "bg-[var(--primary)] text-white shadow-md shadow-indigo-500/25"
-              : "bg-transparent text-[var(--subtext)] hover:text-[var(--text)] hover:bg-[var(--card)]"
-          }`}
+          className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border-0 inline-flex items-center gap-2 whitespace-nowrap ${activeTab === "overview"
+            ? "bg-[var(--primary)] text-white shadow-md shadow-indigo-500/25"
+            : "bg-transparent text-[var(--subtext)] hover:text-[var(--text)] hover:bg-[var(--card)]"
+            }`}
           onClick={() => setActiveTab("overview")}
         >
-          📊 Overview & Trends
+          <BarChart3 className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Overview & Trends</span>
         </button>
 
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === "monthly"}
-          className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border-0 ${
-            activeTab === "monthly"
-              ? "bg-[var(--primary)] text-white shadow-md shadow-indigo-500/25"
-              : "bg-transparent text-[var(--subtext)] hover:text-[var(--text)] hover:bg-[var(--card)]"
-          }`}
+          className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border-0 inline-flex items-center gap-2 whitespace-nowrap ${activeTab === "monthly"
+            ? "bg-[var(--primary)] text-white shadow-md shadow-indigo-500/25"
+            : "bg-transparent text-[var(--subtext)] hover:text-[var(--text)] hover:bg-[var(--card)]"
+            }`}
           onClick={() => setActiveTab("monthly")}
         >
-          📅 Month-wise Analysis
+          <Calendar className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Month-wise Analysis</span>
         </button>
 
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === "students"}
-          className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border-0 ${
-            activeTab === "students"
-              ? "bg-[var(--primary)] text-white shadow-md shadow-indigo-500/25"
-              : "bg-transparent text-[var(--subtext)] hover:text-[var(--text)] hover:bg-[var(--card)]"
-          }`}
+          className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border-0 inline-flex items-center gap-2 whitespace-nowrap ${activeTab === "students"
+            ? "bg-[var(--primary)] text-white shadow-md shadow-indigo-500/25"
+            : "bg-transparent text-[var(--subtext)] hover:text-[var(--text)] hover:bg-[var(--card)]"
+            }`}
           onClick={() => setActiveTab("students")}
         >
-          🎓 Student-wise Analytics ({data.studentAnalytics?.length || 0})
+          <GraduationCap className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Student-wise Analytics ({data.studentAnalytics?.length || 0})</span>
         </button>
 
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === "branches"}
-          className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border-0 ${
-            activeTab === "branches"
-              ? "bg-[var(--primary)] text-white shadow-md shadow-indigo-500/25"
-              : "bg-transparent text-[var(--subtext)] hover:text-[var(--text)] hover:bg-[var(--card)]"
-          }`}
+          className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border-0 inline-flex items-center gap-2 whitespace-nowrap ${activeTab === "branches"
+            ? "bg-[var(--primary)] text-white shadow-md shadow-indigo-500/25"
+            : "bg-transparent text-[var(--subtext)] hover:text-[var(--text)] hover:bg-[var(--card)]"
+            }`}
           onClick={() => setActiveTab("branches")}
         >
-          🏢 Branch-wise Comparison ({data.branchComparison?.length || 0})
+          <Building2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Branch-wise Comparison ({data.branchComparison?.length || 0})</span>
         </button>
       </div>
 
       {/* ================= TAB 1: OVERVIEW & TRENDS ================= */}
       {activeTab === "overview" && (
         <div className="flex flex-col gap-6 animate-[fadeIn_0.2s_ease-out]">
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
             {/* DAILY ATTENDANCE AREA CHART */}
-            <div className="bg-[var(--card)] rounded-3xl border border-[var(--border)] p-5 sm:p-6 shadow-sm xl:col-span-7 flex flex-col justify-between hover:border-[var(--border-focus)]/50 transition-all">
+            <div className="bg-[var(--card)] rounded-3xl border border-[var(--border)] p-5 sm:p-6 shadow-sm lg:col-span-7 flex flex-col justify-between hover:border-[var(--border-focus)]/50 transition-all">
               <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
@@ -407,9 +520,16 @@ function BranchDashboard() {
                     </p>
                   </div>
                 </div>
-                <span className="px-3 py-1 rounded-full text-xs font-bold bg-indigo-500/10 border border-indigo-500/25 text-indigo-400">
-                  {data.totalJoinings} Total Joins
-                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-500/10 border border-indigo-500/25 text-indigo-400">
+                    <span className="w-2 h-2 rounded-full bg-[#6366f1]" />
+                    {data.totalJoinings} Students Joined
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/10 border border-emerald-500/25 text-emerald-400">
+                    <span className="w-2 h-2 rounded-full bg-[#22c55e]" />
+                    {data.totalClasses} Classes
+                  </span>
+                </div>
               </div>
 
               {!hasDailyData ? (
@@ -420,13 +540,7 @@ function BranchDashboard() {
               ) : (
                 <div className="w-full flex-1 flex items-end pt-2">
                   <ResponsiveContainer width="100%" height={290}>
-                    <AreaChart data={data.dailyTrend} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                      <defs>
-                        <linearGradient id="attendanceGradient" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#6366f1" stopOpacity={0.4} />
-                          <stop offset="95%" stopColor="#6366f1" stopOpacity={0.0} />
-                        </linearGradient>
-                      </defs>
+                    <BarChart data={data.dailyTrend} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
                       <XAxis
                         dataKey="date"
@@ -442,26 +556,21 @@ function BranchDashboard() {
                         axisLine={false}
                         allowDecimals={false}
                       />
-                      <Tooltip content={<CustomTrendTooltip />} />
-                      <Area
-                        type="monotone"
+                      <Tooltip cursor={false} content={<CustomMonthlyTooltip />} />
+                      <Bar
                         dataKey="joins"
-                        name="Attendances"
-                        stroke="var(--primary)"
-                        strokeWidth={3}
-                        fillOpacity={1}
-                        fill="url(#attendanceGradient)"
-                        dot={{ fill: "var(--card)", stroke: "var(--primary)", strokeWidth: 2, r: 4 }}
-                        activeDot={{ fill: "var(--primary)", stroke: "var(--card)", strokeWidth: 2, r: 6 }}
+                        name="Students Joined"
+                        fill="#6366f1"
+                        radius={[6, 6, 0, 0]}
                       />
-                    </AreaChart>
+                    </BarChart>
                   </ResponsiveContainer>
                 </div>
               )}
             </div>
 
             {/* COLLEGE DONUT & BREAKDOWN */}
-            <div className="bg-[var(--card)] rounded-3xl border border-[var(--border)] p-5 sm:p-6 shadow-sm xl:col-span-5 flex flex-col justify-between hover:border-[var(--border-focus)]/50 transition-all">
+            <div className="bg-[var(--card)] rounded-3xl border border-[var(--border)] p-5 sm:p-6 shadow-sm lg:col-span-5 flex flex-col justify-between hover:border-[var(--border-focus)]/50 transition-all">
               <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
@@ -655,14 +764,14 @@ function BranchDashboard() {
             <div className="flex items-center justify-between mb-5 flex-wrap gap-3">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
-                  <BarChart3 className="w-5 h-5" />
+                  <TrendingUp className="w-5 h-5" />
                 </div>
                 <div>
                   <h3 className="text-sm sm:text-base font-extrabold text-[var(--text)] m-0 tracking-tight">
-                    Month-over-Month Attendances & Classes
+                    Class-wise Student Attendance
                   </h3>
                   <p className="text-[11px] sm:text-xs text-[var(--subtext)] m-0 mt-0.5">
-                    Hover on any month to inspect exact attendance counts and session volumes
+                    Number of students joined across each scheduled class
                   </p>
                 </div>
               </div>
@@ -671,34 +780,38 @@ function BranchDashboard() {
               <div className="flex items-center gap-3 text-xs">
                 <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 font-semibold">
                   <span className="w-2.5 h-2.5 rounded-full bg-[#6366f1]" />
-                  <span>Total Attendances</span>
-                </div>
-                <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-semibold">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#22c55e]" />
-                  <span>Classes Conducted</span>
+                  <span>Students Joined</span>
                 </div>
               </div>
             </div>
 
-            {!hasMonthlyData ? (
+            {data.classStats.length === 0 ? (
               <div className="py-20 text-center text-[var(--subtext)] text-sm flex flex-col items-center gap-2">
-                <BarChart3 className="w-8 h-8 opacity-40 text-indigo-400" />
-                <p>No monthly data recorded yet</p>
+                <TrendingUp className="w-8 h-8 opacity-40 text-indigo-400" />
+                <p>No class attendance data recorded yet</p>
               </div>
             ) : (
               <div className="w-full pt-2">
                 <ResponsiveContainer width="100%" height={320}>
-                  <BarChart
-                    data={data.monthlyStats}
-                    margin={{ top: 20, right: 15, left: -20, bottom: 5 }}
+                  <LineChart
+                    data={data.classStats}
+                    margin={{ top: 20, right: 20, left: 10, bottom: 26 }}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
                     <XAxis
-                      dataKey="monthLabel"
+                      dataKey="date"
                       stroke="var(--subtext)"
                       fontSize={11}
                       tickLine={false}
                       axisLine={{ stroke: "var(--border)" }}
+                      label={{
+                        value: "Classes",
+                        position: "insideBottom",
+                        offset: -16,
+                        fill: "var(--subtext)",
+                        fontSize: 11,
+                        fontWeight: 600,
+                      }}
                     />
                     <YAxis
                       stroke="var(--subtext)"
@@ -706,24 +819,27 @@ function BranchDashboard() {
                       tickLine={false}
                       axisLine={false}
                       allowDecimals={false}
+                      label={{
+                        value: "No. of Students",
+                        angle: -90,
+                        position: "insideLeft",
+                        fill: "var(--subtext)",
+                        fontSize: 11,
+                        fontWeight: 600,
+                        style: { textAnchor: "middle" },
+                      }}
                     />
-                    <Tooltip
-                      cursor={false}
-                      content={<CustomMonthlyTooltip />}
+                    <Tooltip content={<CustomMonthlyTooltip />} />
+                    <Line
+                      type="monotone"
+                      dataKey="students"
+                      name="Students"
+                      stroke="#6366f1"
+                      strokeWidth={3}
+                      dot={{ fill: "var(--card)", stroke: "#6366f1", strokeWidth: 2, r: 4 }}
+                      activeDot={{ fill: "#6366f1", stroke: "var(--card)", strokeWidth: 2, r: 6 }}
                     />
-                    <Bar
-                      dataKey="totalJoinings"
-                      name="Total Attendances"
-                      fill="#6366f1"
-                      radius={[6, 6, 0, 0]}
-                    />
-                    <Bar
-                      dataKey="classesCount"
-                      name="Classes Conducted"
-                      fill="#22c55e"
-                      radius={[6, 6, 0, 0]}
-                    />
-                  </BarChart>
+                  </LineChart>
                 </ResponsiveContainer>
               </div>
             )}
@@ -731,8 +847,9 @@ function BranchDashboard() {
 
           {/* MONTHLY BREAKDOWN TABLE */}
           <div className="bg-[var(--card)] rounded-2xl border border-[var(--border)] shadow-sm overflow-hidden">
-            <div className="p-4 border-b border-[var(--border)]">
-              <h3 className="text-sm font-bold text-[var(--text)] m-0">📅 Month-by-Month Attendance Register</h3>
+            <div className="p-4 border-b border-[var(--border)] flex items-center gap-2">
+              <Calendar className="w-4 h-4 text-indigo-400" aria-hidden="true" />
+              <h3 className="text-sm font-bold text-[var(--text)] m-0">Month-by-Month Attendance Register</h3>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full border-collapse min-w-[650px]">
@@ -816,9 +933,9 @@ function BranchDashboard() {
                 className="py-2 px-3 border border-[var(--border)] rounded-xl text-xs bg-[var(--bg)] text-[var(--text)] outline-none cursor-pointer"
               >
                 <option value="ALL">All Attendance Tiers</option>
-                <option value="Champion">🏆 Champions (≥ 80%)</option>
-                <option value="Regular">🟢 Regular (50% - 79%)</option>
-                <option value="Needs Attention">⚠️ Needs Attention (&lt; 50%)</option>
+                <option value="Champion">Champions (≥ 80%)</option>
+                <option value="Regular">Regular (50% - 79%)</option>
+                <option value="Needs Attention">At Risk (&lt; 50%)</option>
               </select>
 
               {/* Month Filter */}
@@ -879,13 +996,12 @@ function BranchDashboard() {
                             <span className="font-bold text-xs w-9 text-[var(--text)]">{s.attendanceRate}%</span>
                             <div className="flex-1 max-w-[100px] h-2 bg-[var(--border)] rounded-full overflow-hidden">
                               <div
-                                className={`h-full rounded-full ${
-                                  s.attendanceRate >= 80
-                                    ? "bg-emerald-500"
-                                    : s.attendanceRate >= 50
+                                className={`h-full rounded-full ${s.attendanceRate >= 80
+                                  ? "bg-emerald-500"
+                                  : s.attendanceRate >= 50
                                     ? "bg-amber-500"
                                     : "bg-rose-500"
-                                }`}
+                                  }`}
                                 style={{ width: `${s.attendanceRate}%` }}
                               />
                             </div>
@@ -894,20 +1010,23 @@ function BranchDashboard() {
                         <td className="py-3 px-4 text-xs text-right font-medium text-[var(--text)]">
                           {s.totalDurationMins > 0 ? `${s.totalDurationMins}m` : "-"}
                         </td>
-                        <td className="py-3 px-4 text-xs text-center">
+                        <td className="py-3 px-4 text-xs text-center whitespace-nowrap">
                           {s.tier === "Champion" && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-500 border border-emerald-500/20">
-                              🏆 Champion
+                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                              Champion
                             </span>
                           )}
                           {s.tier === "Regular" && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-400 border border-indigo-500/20">
-                              🟢 Regular
+                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-500/10 text-indigo-400 border border-indigo-500/25">
+                              <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0" />
+                              Regular
                             </span>
                           )}
                           {s.tier === "Needs Attention" && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/15 text-rose-400 border border-rose-500/20">
-                              ⚠️ At Risk
+                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/25">
+                              <span className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0" />
+                              At Risk
                             </span>
                           )}
                         </td>
@@ -922,59 +1041,124 @@ function BranchDashboard() {
       )}
 
       {/* ================= TAB 4: BRANCH-WISE COMPARISON ================= */}
-      {activeTab === "branches" && (
+      {activeTab === "branches" && (() => {
+        const sortedBranches = [...data.branchComparison].sort(
+          (a, b) => (b[branchMetric] || 0) - (a[branchMetric] || 0)
+        );
+        const metricLabel =
+          branchMetric === "totalStudents"
+            ? "Total Students"
+            : branchMetric === "avgClassAttendance"
+            ? "Avg / Class"
+            : "Classes Conducted";
+
+        return (
         <div className="flex flex-col gap-6 animate-[fadeIn_0.2s_ease-out]">
-          {/* BRANCH CARDS GRID */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-            {data.branchComparison.map((b) => (
-              <div
-                key={b.branchId}
-                className={`p-5 rounded-2xl border transition-all ${
-                  b.isCurrent
-                    ? "bg-[var(--card)] border-[var(--primary)] ring-2 ring-[var(--primary-light)] shadow-md"
-                    : "bg-[var(--card)] border-[var(--border)] hover:border-[var(--primary)] shadow-sm"
-                }`}
-              >
-                <div className="flex items-center justify-between mb-3">
-                  <h4 className="text-base font-bold text-[var(--text)] m-0">{b.branchName}</h4>
-                  {b.isCurrent && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-[var(--primary)] text-white">
-                      Current
-                    </span>
-                  )}
+          {/* SORTED HORIZONTAL BAR CHART */}
+          <div className="bg-[var(--card)] rounded-3xl border border-[var(--border)] p-5 sm:p-6 shadow-sm">
+            <div className="flex items-center justify-between flex-wrap gap-3 mb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
+                  <BarChart3 className="w-5 h-5" />
                 </div>
-
-                <div className="grid grid-cols-3 gap-2 py-3 border-y border-[var(--border)] text-center">
-                  <div>
-                    <span className="text-[10px] text-[var(--subtext)] font-semibold uppercase">Classes</span>
-                    <p className="text-base font-bold text-[var(--text)] m-0 mt-0.5">{b.totalClasses}</p>
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-[var(--subtext)] font-semibold uppercase">Students</span>
-                    <p className="text-base font-bold text-[var(--text)] m-0 mt-0.5">{b.totalStudents}</p>
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-[var(--subtext)] font-semibold uppercase">Avg / Class</span>
-                    <p className="text-base font-bold text-emerald-500 m-0 mt-0.5">{b.avgClassAttendance}</p>
-                  </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-extrabold text-[var(--text)] m-0 tracking-tight">
+                    Branch-wise {metricLabel} Comparison
+                  </h3>
+                  <p className="text-[11px] sm:text-xs text-[var(--subtext)] m-0 mt-0.5">
+                    Ranked highest to lowest — click any bar to open that branch&apos;s analytics
+                  </p>
                 </div>
-
-                {!b.isCurrent && (
-                  <button
-                    className="w-full mt-3 py-2 px-3 rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)] hover:bg-[var(--primary)] hover:text-white text-xs font-bold text-[var(--text)] transition-colors cursor-pointer"
-                    onClick={() => navigate(`/branch/${b.branchId}`)}
-                  >
-                    View Branch Analytics →
-                  </button>
-                )}
               </div>
-            ))}
+
+              <div className="inline-flex p-1 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] gap-1">
+                {[
+                  { key: "totalStudents", label: "Students" },
+                  { key: "avgClassAttendance", label: "Avg / Class" },
+                  { key: "totalClasses", label: "Classes" },
+                ].map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => setBranchMetric(m.key)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      branchMetric === m.key
+                        ? "bg-[var(--primary)] text-white shadow-xs"
+                        : "text-[var(--subtext)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {sortedBranches.length === 0 ? (
+              <div className="py-16 text-center text-[var(--subtext)] text-sm">
+                No branch comparison data available yet.
+              </div>
+            ) : (
+              <div className="w-full pt-2">
+                <ResponsiveContainer width="100%" height={Math.max(280, sortedBranches.length * 44)}>
+                  <BarChart
+                    data={sortedBranches}
+                    layout="vertical"
+                    margin={{ top: 10, right: 24, left: 10, bottom: 10 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" horizontal={false} />
+                    <XAxis
+                      type="number"
+                      stroke="var(--subtext)"
+                      fontSize={11}
+                      tickLine={false}
+                      axisLine={{ stroke: "var(--border)" }}
+                      allowDecimals={false}
+                    />
+                    <YAxis
+                      type="category"
+                      dataKey="branchName"
+                      width={175}
+                      stroke="var(--subtext)"
+                      fontSize={11}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip cursor={{ fill: "var(--primary-light)" }} content={<CustomBranchTooltip />} />
+                    <Bar
+                      dataKey={branchMetric}
+                      name={metricLabel}
+                      radius={[0, 8, 8, 0]}
+                      barSize={24}
+                      onClick={(barData) => {
+                        if (barData?.branchId && !barData.isCurrent) {
+                          navigate(`/branches/analytics/${barData.branchId}`);
+                        }
+                      }}
+                      className="cursor-pointer"
+                    >
+                      {sortedBranches.map((b) => (
+                        <Cell
+                          key={b.branchId}
+                          fill={b.isCurrent ? "#22c55e" : "#6366f1"}
+                        />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
           </div>
 
           {/* BRANCH COMPARISON TABLE */}
           <div className="bg-[var(--card)] rounded-2xl border border-[var(--border)] shadow-sm overflow-hidden">
-            <div className="p-4 border-b border-[var(--border)]">
-              <h3 className="text-sm font-bold text-[var(--text)] m-0">🏢 All Branches Overview & Ranking</h3>
+            <div className="p-4 border-b border-[var(--border)] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-indigo-400" aria-hidden="true" />
+                <h3 className="text-sm font-bold text-[var(--text)] m-0">All Branches Overview & Ranking</h3>
+              </div>
+              <span className="text-[11px] text-[var(--subtext)] hidden sm:inline">
+                Click any branch to view its analytics
+              </span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full border-collapse min-w-[600px]">
@@ -993,7 +1177,8 @@ function BranchDashboard() {
                   {data.branchComparison.map((b, idx) => (
                     <tr
                       key={b.branchId}
-                      className={`transition-colors ${b.isCurrent ? "bg-[var(--primary-light)]/40" : "hover:bg-[var(--card-hover)]"}`}
+                      onClick={() => navigate(`/branches/analytics/${b.branchId}`)}
+                      className={`transition-colors cursor-pointer ${b.isCurrent ? "bg-[var(--primary-light)]/40" : "hover:bg-[var(--card-hover)]"}`}
                     >
                       <td className="py-3 px-4 text-xs text-[var(--subtext)]">{idx + 1}</td>
                       <td className="py-3 px-4 text-xs sm:text-sm font-bold text-[var(--text)] flex items-center gap-2">
@@ -1020,6 +1205,17 @@ function BranchDashboard() {
             </div>
           </div>
         </div>
+        );
+      })()}
+
+      {toast && (
+        <Toast
+          key={toast.id}
+          message={toast.message}
+          type={toast.type}
+          title={toast.title}
+          onClose={() => setToast(null)}
+        />
       )}
     </div>
   );
