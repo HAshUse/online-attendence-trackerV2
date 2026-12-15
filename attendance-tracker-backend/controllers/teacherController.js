@@ -1,6 +1,7 @@
 import Teacher from "../models/Teacher.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import { isValidEmail } from "../utils/validation.js";
 
 /**
  * @desc Register Teacher
@@ -8,15 +9,31 @@ import jwt from "jsonwebtoken";
  */
 export const registerTeacher = async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password } = req.body || {};
 
     // 1. Validation
-    if (!name || !email || !password) {
+    if (
+      typeof name !== "string" ||
+      typeof email !== "string" ||
+      typeof password !== "string" ||
+      !name.trim() ||
+      !email.trim() ||
+      !password.trim()
+    ) {
       return res.status(400).json({ message: "All fields are required" });
     }
 
-    // 2. Check existing teacher
-    const existingTeacher = await Teacher.findOne({ email });
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ message: "Please provide a valid email address" });
+    }
+
+    if (password.length < 6) {
+      return res.status(400).json({ message: "Password must be at least 6 characters" });
+    }
+
+    // 2. Check existing teacher (normalize email casing/whitespace)
+    const normalizedEmail = email.trim().toLowerCase();
+    const existingTeacher = await Teacher.findOne({ email: normalizedEmail });
     if (existingTeacher) {
       return res.status(400).json({ message: "Teacher already exists" });
     }
@@ -26,11 +43,19 @@ export const registerTeacher = async (req, res) => {
     const hashedPassword = await bcrypt.hash(password, salt);
 
     // 4. Create teacher
-    const teacher = await Teacher.create({
-      name,
-      email,
-      password: hashedPassword
-    });
+    let teacher;
+    try {
+      teacher = await Teacher.create({
+        name: name.trim(),
+        email: normalizedEmail,
+        password: hashedPassword
+      });
+    } catch (createErr) {
+      if (createErr?.code === 11000) {
+        return res.status(400).json({ message: "Teacher already exists" });
+      }
+      throw createErr;
+    }
 
     // 5. Generate token for instant login
     const token = jwt.sign(
@@ -58,16 +83,25 @@ export const registerTeacher = async (req, res) => {
  */
 export const loginTeacher = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
     // 1. Validation
-    if (!email || !password) {
+    if (
+      typeof email !== "string" ||
+      typeof password !== "string" ||
+      !email.trim() ||
+      !password.trim()
+    ) {
       return res.status(400).json({ message: "All fields are required" });
     }
 
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ message: "Please provide a valid email address" });
+    }
+
     // 2. Check teacher
-    const teacher = await Teacher.findOne({ email });
-    if (!teacher) {
+    const teacher = await Teacher.findOne({ email: email.trim().toLowerCase() });
+    if (!teacher || teacher.deletedAt) {
       return res.status(400).json({ message: "Invalid credentials" });
     }
 

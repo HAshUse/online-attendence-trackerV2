@@ -1,8 +1,21 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { useSearchParams } from "react-router-dom";
 import API from "../services/api";
+import { extractApiErrorMessage } from "../utils/dateTimeHelpers";
+import {
+  Plus,
+  Search,
+  Trash2,
+  Edit2,
+  Sparkles,
+  School,
+  RefreshCw,
+  X,
+} from "lucide-react";
+import Toast from "../components/Toast";
 
-export const DEFAULT_COLLEGES = [
-  { _id: "6abbc719e79c74cbdba68f45", name: "BR Ambedkar College", code: "BRAC" },
+const DEFAULT_COLLEGES = [
+  { _id: "default_brac", name: "BR Ambedkar College", code: "BRAC" },
   { _id: "default_city", name: "City College", code: "CC" },
   { _id: "default_vivek", name: "Vivekananda College", code: "VC" },
   { _id: "default_bjr", name: "BJR College", code: "BJR" },
@@ -11,126 +24,187 @@ export const DEFAULT_COLLEGES = [
   { _id: "default_hussaini", name: "Hussaini Alam College", code: "HAC" },
   { _id: "default_begumpet", name: "Begumpet College", code: "BC" },
   { _id: "default_ams", name: "Andhra Mahila Sabha", code: "AMS" },
-  { _id: "default_snc", name: "Sarojini Naidu College", code: "SNC" }
+  { _id: "default_snc", name: "Sarojini Naidu College", code: "SNC" },
 ];
+
+const isDeletableCollege = (col) =>
+  Boolean(col?.createdBy) && /^[a-fA-F0-9]{24}$/.test(String(col?._id || ""));
 
 const getInitialColleges = () => {
   try {
     const cached = localStorage.getItem("app_colleges");
     if (cached) {
       const parsed = JSON.parse(cached);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+      if (Array.isArray(parsed)) {
+        const valid = parsed.filter((c) => c && typeof c.name === "string");
+        if (valid.length > 0) return valid;
       }
     }
-  } catch {
-    // Ignore error
-  }
+  } catch { /* ignore */ }
   return DEFAULT_COLLEGES;
 };
 
 function Colleges() {
   const [colleges, setColleges] = useState(getInitialColleges);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
+  const [totalStudents, setTotalStudents] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [editingCollege, setEditingCollege] = useState(null);
+  const [showForm, setShowForm] = useState(() => searchParams.get("add") === "1");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
   const [deletingId, setDeletingId] = useState(null);
+  const [toast, setToast] = useState(null);
 
-  /* ================= FETCH COLLEGES ================= */
-  const fetchColleges = async () => {
+  const showToast = (message, type = "info", title = "") => {
+    setToast({ message, type, title, id: Date.now() });
+  };
+
+  const fetchColleges = useCallback(async () => {
     try {
+      setLoading(true);
+      setLoadError("");
       const res = await API.get("/colleges");
       if (res.data && Array.isArray(res.data) && res.data.length > 0) {
         setColleges(res.data);
         localStorage.setItem("app_colleges", JSON.stringify(res.data));
       }
     } catch (err) {
-      console.warn("Using offline/cached colleges list:", err);
+      setLoadError(
+        extractApiErrorMessage(err, "Could not sync latest colleges from server.")
+      );
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchColleges();
-  }, []);
+  }, [fetchColleges]);
 
-  /* ================= ADD COLLEGE ================= */
+  useEffect(() => {
+    if (searchParams.get("add") === "1") {
+      setShowForm(true);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (!showForm) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setEditingCollege(null);
+        setName("");
+        setCode("");
+        setTotalStudents("");
+        setError("");
+        setShowForm(false);
+        if (searchParams.get("add")) {
+          setSearchParams({}, { replace: true });
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showForm, searchParams, setSearchParams]);
+
+  const startEditing = (col) => {
+    setEditingCollege(col);
+    setName(col.name || "");
+    setCode(col.code || "");
+    setTotalStudents(col.totalStudents > 0 ? String(col.totalStudents) : "");
+    setError("");
+    setShowForm(true);
+  };
+
+  const cancelEditing = () => {
+    setEditingCollege(null);
+    setName("");
+    setCode("");
+    setTotalStudents("");
+    setError("");
+    setShowForm(false);
+    if (searchParams.get("add")) {
+      setSearchParams({}, { replace: true });
+    }
+  };
+
   const handleAddCollege = async (e) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    const collegeName = name.trim();
+    const collegeCode = code.trim().toUpperCase();
+    const parsedTotal = Math.max(0, parseInt(totalStudents, 10) || 0);
 
-    const trimmedName = name.trim();
-    const trimmedCode = code.trim().toUpperCase();
-
-    // Check duplicate
-    if (colleges.some((c) => c.name.toLowerCase() === trimmedName.toLowerCase())) {
-      setError(`"${trimmedName}" is already in the colleges list.`);
-      setTimeout(() => setError(""), 4000);
+    if (!collegeName) {
+      setError("Please enter the college name.");
       return;
     }
 
     setSubmitting(true);
     setError("");
-    setSuccess("");
-
-    const tempId = "col_" + Date.now();
-    const newCollegeItem = {
-      _id: tempId,
-      name: trimmedName,
-      code: trimmedCode
-    };
-
-    // Optimistically update UI and local storage
-    const updatedList = [newCollegeItem, ...colleges];
-    setColleges(updatedList);
-    localStorage.setItem("app_colleges", JSON.stringify(updatedList));
-    setName("");
-    setCode("");
-    setSuccess(`"${trimmedName}" added successfully!`);
-    setTimeout(() => setSuccess(""), 4000);
 
     try {
-      const res = await API.post("/colleges/create", {
-        name: trimmedName,
-        code: trimmedCode
-      });
-
-      if (res.data?.college) {
-        setColleges((prev) => {
-          const synced = prev.map((item) => (item._id === tempId ? res.data.college : item));
-          localStorage.setItem("app_colleges", JSON.stringify(synced));
-          return synced;
+      if (editingCollege) {
+        const res = await API.put(`/colleges/${editingCollege._id}`, {
+          name: collegeName,
+          code: collegeCode || collegeName.substring(0, 4).toUpperCase(),
+          totalStudents: parsedTotal,
         });
+        const updatedCollege = res.data?.college || res.data;
+        const updated = colleges.map((c) =>
+          c._id === editingCollege._id ? { ...c, ...updatedCollege } : c
+        );
+        setColleges(updated);
+        localStorage.setItem("app_colleges", JSON.stringify(updated));
+        cancelEditing();
+        showToast(`Updated ${collegeName}.`, "success", "College Updated");
+      } else {
+        const res = await API.post("/colleges", {
+          name: collegeName,
+          code: collegeCode || collegeName.substring(0, 4).toUpperCase(),
+          totalStudents: parsedTotal,
+        });
+
+        const newCollege = res.data?.college || res.data;
+        const updated = newCollege?.name ? [newCollege, ...colleges] : colleges;
+        setColleges(updated);
+        localStorage.setItem("app_colleges", JSON.stringify(updated));
+        setName("");
+        setCode("");
+        setTotalStudents("");
+        setShowForm(false);
+        if (searchParams.get("add")) {
+          setSearchParams({}, { replace: true });
+        }
+        showToast(`Added ${collegeName} to colleges list.`, "success", "College Added");
       }
     } catch (err) {
-      console.warn("Backend sync notice for new college:", err);
+      setError(extractApiErrorMessage(err, editingCollege ? "Failed to update college." : "Failed to add college."));
     } finally {
       setSubmitting(false);
     }
   };
 
-  /* ================= DELETE COLLEGE ================= */
-  const handleDeleteCollege = async (id, collegeName) => {
-    if (!window.confirm(`Are you sure you want to remove "${collegeName}"?`)) return;
-
-    setDeletingId(id);
-    const updatedList = colleges.filter((c) => c._id !== id);
-    setColleges(updatedList);
-    localStorage.setItem("app_colleges", JSON.stringify(updatedList));
-    setSuccess(`"${collegeName}" removed.`);
-    setTimeout(() => setSuccess(""), 3000);
+  const handleDelete = async (collegeId, collegeName) => {
+    const confirmed = window.confirm(`Remove "${collegeName}" from the colleges list?`);
+    if (!confirmed) return;
 
     try {
-      if (!id.startsWith("default_") && !id.startsWith("col_")) {
-        await API.delete(`/colleges/delete/${id}`);
-      }
+      setDeletingId(collegeId);
+      await API.delete(`/colleges/${collegeId}`);
+      const updated = colleges.filter((c) => c._id !== collegeId);
+      setColleges(updated);
+      localStorage.setItem("app_colleges", JSON.stringify(updated));
+      showToast(`Removed "${collegeName}".`, "info", "Removed");
     } catch (err) {
-      console.warn("Backend sync notice for deleted college:", err);
+      showToast(
+        extractApiErrorMessage(err, `Could not remove "${collegeName}".`),
+        "error",
+        "Delete Failed"
+      );
     } finally {
       setDeletingId(null);
     }
@@ -138,195 +212,287 @@ function Colleges() {
 
   const filteredColleges = colleges.filter(
     (c) =>
-      c.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (c.code && c.code.toLowerCase().includes(searchTerm.toLowerCase()))
+      (c?.name || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (c?.code && c.code.toLowerCase().includes(searchTerm.toLowerCase()))
   );
 
   return (
-    <div className="min-h-[calc(100vh-64px)] bg-[var(--bg)] px-4 py-8 sm:px-6 md:px-10 transition-colors duration-200">
-      <div className="max-w-6xl mx-auto">
-
+    <div className="min-h-screen bg-[var(--bg)] px-4 py-7 sm:px-6 md:px-8 transition-colors duration-200">
+      <div className="max-w-7xl mx-auto">
         {/* HEADER */}
-        <div className="text-center mb-8">
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-[var(--text)] tracking-tight mb-2">
-            Colleges & Institutions
-          </h1>
-          <p className="text-sm sm:text-base text-[var(--subtext)] max-w-xl mx-auto">
-            Manage available colleges for student attendance registers and check-ins
-          </p>
-        </div>
-
-        {/* ADD COLLEGE FORM CARD */}
-        <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-sm)] mb-8 transition-colors duration-200">
-          <h2 className="text-base sm:text-lg font-bold text-[var(--text)] mb-4 flex items-center gap-2">
-            <span className="w-2 h-5 bg-gradient-to-b from-[var(--primary)] to-purple-500 rounded-full inline-block" />
-            Add New College
-          </h2>
-
-          <form onSubmit={handleAddCollege} className="flex flex-col sm:flex-row gap-3">
-            <div className="flex-1">
-              <input
-                type="text"
-                placeholder="College Name (e.g. Osmania University, St. Francis College)"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-                className="w-full h-11 px-4 text-sm rounded-xl border-[1.5px] border-[var(--border)] bg-[var(--bg)] text-[var(--text)] outline-none transition-all duration-200 placeholder:text-[var(--text-muted)] focus:border-[var(--border-focus)] focus:bg-[var(--card)] focus:ring-2 focus:ring-[var(--primary-light)]"
-              />
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <div>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--primary-light)] border border-[var(--primary)]/20 text-[var(--primary)] text-xs font-semibold mb-2">
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Institutional Directory</span>
             </div>
-
-            <div className="w-full sm:w-44">
-              <input
-                type="text"
-                placeholder="Code (e.g. OU, SFC)"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                maxLength={10}
-                className="w-full h-11 px-4 text-sm rounded-xl border-[1.5px] border-[var(--border)] bg-[var(--bg)] text-[var(--text)] outline-none transition-all duration-200 placeholder:text-[var(--text-muted)] focus:border-[var(--border-focus)] focus:bg-[var(--card)] focus:ring-2 focus:ring-[var(--primary-light)] uppercase"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={submitting || !name.trim()}
-              className="h-11 px-6 rounded-xl bg-gradient-to-r from-[var(--primary)] to-purple-600 hover:from-[var(--primary-hover)] hover:to-purple-700 text-white font-bold text-sm cursor-pointer shadow-[0_4px_16px_rgba(99,102,241,0.35)] transition-all duration-200 hover:-translate-y-0.5 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none whitespace-nowrap flex items-center justify-center gap-2"
-            >
-              {submitting ? (
-                <>
-                  <svg className="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                  </svg>
-                  Adding...
-                </>
-              ) : (
-                <>
-                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="12" y1="5" x2="12" y2="19" />
-                    <line x1="5" y1="12" x2="19" y2="12" />
-                  </svg>
-                  + Add College
-                </>
-              )}
-            </button>
-          </form>
-
-          {/* Feedback Messages */}
-          {error && (
-            <div className="mt-3 p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 text-xs font-semibold flex items-center gap-2">
-              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" />
-              </svg>
-              {error}
-            </div>
-          )}
-          {success && (
-            <div className="mt-3 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-semibold flex items-center gap-2">
-              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-              {success}
-            </div>
-          )}
-        </div>
-
-        {/* SEARCH & STATS BAR */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-6">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-bold text-[var(--text)]">Available Colleges</span>
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[var(--primary-light)] text-[var(--primary)]">
-              {colleges.length}
-            </span>
-          </div>
-
-          <div className="w-full sm:w-72 relative">
-            <input
-              type="text"
-              placeholder="Search colleges by name or code..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full h-10 pl-9 pr-4 text-xs sm:text-sm rounded-xl border border-[var(--border)] bg-[var(--card)] text-[var(--text)] outline-none transition-all duration-200 placeholder:text-[var(--text-muted)] focus:border-[var(--border-focus)] focus:ring-2 focus:ring-[var(--primary-light)]"
-            />
-            <svg className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--subtext)] pointer-events-none" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
-            </svg>
-          </div>
-        </div>
-
-        {/* COLLEGES GRID */}
-        {loading ? (
-          <div className="text-center py-16 text-[var(--subtext)] font-medium">
-            Loading colleges...
-          </div>
-        ) : filteredColleges.length === 0 ? (
-          <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-10 text-center">
-            <div className="text-4xl mb-3">🏛️</div>
-            <h3 className="text-base font-bold text-[var(--text)] mb-1">
-              {searchTerm ? "No colleges match your search" : "No colleges added yet"}
-            </h3>
-            <p className="text-xs text-[var(--subtext)] max-w-sm mx-auto">
-              {searchTerm
-                ? "Try searching with a different keyword or clear the search filter."
-                : "Use the form above to add your first college to the system."}
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[var(--text-heading)] tracking-tight">
+              Colleges & Campuses
+            </h1>
+            <p className="text-xs sm:text-sm text-[var(--subtext)] mt-1">
+              Colleges populated here appear as suggestions for students when joining classes.
             </p>
           </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredColleges.map((college) => (
-              <div
-                key={college._id}
-                className="bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] rounded-2xl p-4.5 sm:p-5 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] transition-all duration-200 hover:-translate-y-0.5 flex flex-col justify-between gap-4 group"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    {college.code ? (
-                      <span className="px-2.5 py-0.5 rounded-md text-[11px] font-extrabold uppercase tracking-wider bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--primary)]">
-                        {college.code}
-                      </span>
-                    ) : (
-                      <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold text-[var(--subtext)] bg-[var(--bg-secondary)]">
-                        COLLEGE
-                      </span>
-                    )}
 
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-500">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                      Active
-                    </span>
-                  </div>
+          <button
+            type="button"
+            onClick={() => {
+              setName("");
+              setCode("");
+              setTotalStudents("");
+              setShowForm(true);
+            }}
+            className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs sm:text-sm font-semibold shadow-md shadow-indigo-500/25 transition-all hover:-translate-y-0.5 active:scale-95 cursor-pointer self-start sm:self-auto"
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>Add College</span>
+          </button>
+        </div>
 
-                  <h3 className="text-base font-bold text-[var(--text)] tracking-tight leading-snug group-hover:text-[var(--primary)] transition-colors">
-                    {college.name}
-                  </h3>
-                </div>
-
-                <div className="flex items-center justify-between pt-3 border-t border-[var(--border)] text-xs text-[var(--subtext)]">
-                  <span>Registered in system</span>
-                  <button
-                    onClick={() => handleDeleteCollege(college._id, college.name)}
-                    disabled={deletingId === college._id}
-                    title="Remove College"
-                    className="p-1.5 rounded-lg text-[var(--subtext)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
-                  >
-                    {deletingId === college._id ? (
-                      <svg className="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                      </svg>
-                    ) : (
-                      <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <polyline points="3 6 5 6 21 6" />
-                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                      </svg>
-                    )}
-                  </button>
-                </div>
-              </div>
-            ))}
+        {loadError && (
+          <div
+            role="alert"
+            className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-xs sm:text-sm text-amber-400"
+          >
+            <span>{loadError} (Showing cached directory)</span>
+            <button
+              type="button"
+              onClick={fetchColleges}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              <span>Retry</span>
+            </button>
           </div>
         )}
 
+        {/* MODAL POPUP: ADD / EDIT COLLEGE */}
+        {showForm && (
+          <div
+            className="fixed inset-0 z-[260] flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="college-modal-title"
+          >
+            <div
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+              onClick={cancelEditing}
+            />
+            <div className="relative z-10 w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-2xl animate-[fadeIn_0.15s_ease-out]">
+              <div className="flex items-center justify-between gap-3 mb-5">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-[var(--primary-light)] text-[var(--primary)] flex items-center justify-center">
+                    {editingCollege ? <Edit2 className="w-4 h-4" aria-hidden="true" /> : <Plus className="w-4 h-4" aria-hidden="true" />}
+                  </div>
+                  <h3 id="college-modal-title" className="text-base font-bold text-[var(--text-heading)]">
+                    {editingCollege ? "Edit College" : "Add College"}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={cancelEditing}
+                  aria-label="Close modal"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--subtext)] hover:text-[var(--text)] hover:bg-[var(--bg-secondary)] transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {error && (
+                <div
+                  role="alert"
+                  className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-400 text-xs"
+                >
+                  {error}
+                </div>
+              )}
+
+              <form onSubmit={handleAddCollege} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="college-name"
+                    className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5"
+                  >
+                    College / Campus Name
+                  </label>
+                  <input
+                    id="college-name"
+                    type="text"
+                    required
+                    autoFocus
+                    disabled={Boolean(editingCollege && !editingCollege.createdBy)}
+                    placeholder="e.g. Hyderabad Central College"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="w-full h-10 px-3.5 text-xs sm:text-sm bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl text-[var(--text)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--border-focus)] transition-colors disabled:opacity-60"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="college-code"
+                    className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5"
+                  >
+                    Abbreviation / Code
+                  </label>
+                  <input
+                    id="college-code"
+                    type="text"
+                    disabled={Boolean(editingCollege && !editingCollege.createdBy)}
+                    placeholder="e.g. HCC (Optional)"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    className="w-full h-10 px-3.5 text-xs sm:text-sm bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl text-[var(--text)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--border-focus)] uppercase transition-colors disabled:opacity-60"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="college-total-students"
+                    className="block text-xs font-bold text-[var(--subtext)] uppercase tracking-wider mb-1.5"
+                  >
+                    Total Class Strength
+                  </label>
+                  <input
+                    id="college-total-students"
+                    type="number"
+                    min="0"
+                    placeholder="e.g. 60 (Optional)"
+                    value={totalStudents}
+                    onChange={(e) => setTotalStudents(e.target.value)}
+                    className="w-full h-10 px-3.5 text-xs sm:text-sm bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl text-[var(--text)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--border-focus)] transition-colors"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="flex-1 h-10 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs sm:text-sm font-semibold shadow-md shadow-indigo-500/25 transition-all active:scale-95 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    {editingCollege ? <Edit2 className="w-4 h-4" aria-hidden="true" /> : <Plus className="w-4 h-4" aria-hidden="true" />}
+                    <span>
+                      {submitting
+                        ? editingCollege ? "Saving..." : "Adding..."
+                        : editingCollege ? "Save Changes" : "Add College"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={cancelEditing}
+                    className="h-10 px-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--subtext)] hover:text-[var(--text)] text-xs font-semibold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* LIST & SEARCH */}
+        <div className="space-y-4">
+          {/* Search */}
+          <div className="relative">
+            <Search
+              className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              aria-label="Search colleges by name or code"
+              placeholder="Search colleges by name or code..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full h-11 pl-10 pr-4 text-xs sm:text-sm bg-[var(--card)] border border-[var(--border)] rounded-2xl text-[var(--text)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--border-focus)] transition-colors shadow-xs"
+            />
+          </div>
+
+          {/* Cards List */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {filteredColleges.length === 0 ? (
+                <div className="md:col-span-2 p-8 rounded-2xl border border-dashed border-[var(--border)] bg-[var(--card)] text-center text-xs text-[var(--subtext)]">
+                  No colleges found matching "{searchTerm}".
+                </div>
+              ) : (
+                filteredColleges.map((col, index) => {
+                  const canDelete = isDeletableCollege(col);
+                  return (
+                    <div
+                      key={col._id || index}
+                      className="flex items-center justify-between p-3.5 sm:p-4 rounded-xl border border-[var(--border)] bg-[var(--card)] hover:border-[var(--border-focus)] transition-all group"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--primary)] flex items-center justify-center font-bold text-xs shrink-0 group-hover:bg-[var(--primary-light)] transition-colors">
+                          {col.code ? col.code.slice(0, 3) : <School className="w-4 h-4" />}
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="text-sm font-bold text-[var(--text-heading)] truncate">
+                            {col.name}
+                          </h4>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {col.code && (
+                              <span className="text-[11px] font-semibold text-[var(--subtext)]">
+                                Code: {col.code}
+                              </span>
+                            )}
+                            <span className="text-[11px] font-semibold text-[var(--primary)]">
+                              {col.totalStudents > 0 ? `• ${col.totalStudents} students` : "• Strength not set"}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {col._id && !String(col._id).startsWith("default_") && (
+                          <button
+                            type="button"
+                            onClick={() => startEditing(col)}
+                            aria-label={`Edit ${col.name}`}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--primary)] hover:bg-[var(--primary-light)] transition-colors cursor-pointer"
+                            title="Edit College / Strength"
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                        )}
+                        {canDelete ? (
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(col._id, col.name)}
+                            disabled={deletingId === col._id}
+                            aria-label={`Remove ${col.name}`}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                            title="Remove College"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        ) : (
+                          <span
+                            title="Shared default college cannot be removed"
+                            className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--text-muted)]"
+                          >
+                            Default
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+        </div>
       </div>
+
+      {toast && (
+        <Toast
+          key={toast.id}
+          message={toast.message}
+          type={toast.type}
+          title={toast.title}
+          onClose={() => setToast(null)}
+        />
+      )}
     </div>
   );
 }

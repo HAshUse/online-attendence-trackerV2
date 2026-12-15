@@ -1,120 +1,48 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import API from "../services/api";
-
-// Convert "HH:MM" (24h) to 12-hour object { hour, minute, period }
-const parse24 = (timeStr) => {
-  if (!timeStr) return { hour: "12", minute: "00", period: "PM" };
-  const [hStr, mStr] = timeStr.split(":");
-  let h = parseInt(hStr, 10);
-  const m = String(mStr || "00").padStart(2, "0");
-  const period = h >= 12 ? "PM" : "AM";
-  h = h % 12 || 12;
-  return { hour: String(h).padStart(2, "0"), minute: m, period };
-};
-
-// Convert { hour, minute, period } to "HH:MM" (24h)
-const format24 = (hour, minute, period) => {
-  let h = parseInt(hour, 10) || 12;
-  if (period === "PM" && h < 12) h += 12;
-  if (period === "AM" && h === 12) h = 0;
-  return `${String(h).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-};
-
-// Custom Time Picker Component
-function TimePickerInput({ label, value, onChange }) {
-  const { hour, minute, period } = parse24(value);
-
-  const hoursList = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"];
-  const minutesList = ["00", "05", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55"];
-
-  const handleHourChange = (newHour) => {
-    onChange(format24(newHour, minute, period));
-  };
-
-  const handleMinuteChange = (newMin) => {
-    onChange(format24(hour, newMin, period));
-  };
-
-  const handlePeriodChange = (newPeriod) => {
-    onChange(format24(hour, minute, newPeriod));
-  };
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text)]">
-        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="12" cy="12" r="10"/>
-          <polyline points="12 6 12 12 16 14"/>
-        </svg>
-        {label}
-      </span>
-      <div className="flex items-center gap-1 bg-[var(--bg)] border-[1.5px] border-[var(--border)] rounded-lg p-1 transition-all focus-within:border-[var(--border-focus)] focus-within:bg-[var(--card)] focus-within:ring-2 focus-within:ring-[var(--primary-light)]">
-        {/* Hour */}
-        <select
-          className="flex-1 bg-transparent border-0 outline-none text-sm font-bold text-[var(--text)] py-1.5 px-0.5 text-center cursor-pointer rounded hover:bg-[var(--bg-secondary)] focus:bg-[var(--bg-secondary)]"
-          value={hour}
-          onChange={(e) => handleHourChange(e.target.value)}
-        >
-          {hoursList.map((h) => (
-            <option key={h} value={h} className="bg-[var(--card)] text-[var(--text)]">{h}</option>
-          ))}
-        </select>
-
-        <span className="text-sm font-extrabold text-[var(--subtext)] select-none">:</span>
-
-        {/* Minute */}
-        <select
-          className="flex-1 bg-transparent border-0 outline-none text-sm font-bold text-[var(--text)] py-1.5 px-0.5 text-center cursor-pointer rounded hover:bg-[var(--bg-secondary)] focus:bg-[var(--bg-secondary)]"
-          value={minute}
-          onChange={(e) => handleMinuteChange(e.target.value)}
-        >
-          {minutesList.map((m) => (
-            <option key={m} value={m} className="bg-[var(--card)] text-[var(--text)]">{m}</option>
-          ))}
-        </select>
-
-        {/* AM / PM Segmented Control */}
-        <div className="inline-flex bg-[var(--bg-secondary)] rounded-md p-0.5 gap-0.5">
-          <button
-            type="button"
-            className={`border-0 text-[11px] font-bold py-1 px-1.5 rounded cursor-pointer transition-all leading-none ${
-              period === "AM"
-                ? "bg-[var(--primary)] text-white shadow-[0_1px_4px_rgba(99,102,241,0.4)]"
-                : "bg-transparent text-[var(--subtext)]"
-            }`}
-            onClick={() => handlePeriodChange("AM")}
-          >
-            AM
-          </button>
-          <button
-            type="button"
-            className={`border-0 text-[11px] font-bold py-1 px-1.5 rounded cursor-pointer transition-all leading-none ${
-              period === "PM"
-                ? "bg-[var(--primary)] text-white shadow-[0_1px_4px_rgba(99,102,241,0.4)]"
-                : "bg-transparent text-[var(--subtext)]"
-            }`}
-            onClick={() => handlePeriodChange("PM")}
-          >
-            PM
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
+import Toast from "../components/Toast";
+import TimePickerInput from "../components/TimePickerInput";
+import {
+  getISTDateKey,
+  formatDateDisplay,
+  applyDurationToTime,
+  calcDurationMins,
+  isSafeHttpUrl,
+  extractApiErrorMessage,
+} from "../utils/dateTimeHelpers";
+import { AlertCircle, RefreshCw, ArrowLeft } from "lucide-react";
 
 function EditClass() {
   const { id } = useParams();
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [googleConnected, setGoogleConnected] = useState(false);
   const [branches, setBranches] = useState([]);
   const [copiedLink, setCopiedLink] = useState(false);
   const [meetMode, setMeetMode] = useState("custom"); // "auto" | "custom"
+  const [autoRecord, setAutoRecord] = useState(false);
+  const [invitedGuests, setInvitedGuests] = useState([]);
+  const [guestInput, setGuestInput] = useState("");
+  const [guestRole, setGuestRole] = useState("GUEST");
+  const [toast, setToast] = useState(null);
+  const copyTimerRef = useRef(null);
+  const redirectTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
+
+  const showToast = useCallback((message, type = "info", title = "") => {
+    setToast({ message, type, title, id: Date.now() });
+  }, []);
 
   const [form, setForm] = useState({
     className: "",
@@ -128,78 +56,113 @@ function EditClass() {
     classCode: "",
   });
 
+  const handleAddGuest = (e) => {
+    if (e) e.preventDefault();
+    const email = guestInput.trim().toLowerCase();
+    if (!email || !/\S+@\S+\.\S+/.test(email)) {
+      showToast("Please enter a valid email address.", "warning", "Invalid Email");
+      return;
+    }
+    if (invitedGuests.some((g) => g.email === email)) {
+      showToast("This guest is already added to the list.", "warning", "Already Added");
+      return;
+    }
+    setInvitedGuests([...invitedGuests, { email, role: guestRole }]);
+    setGuestInput("");
+    showToast(`Added ${email} as ${guestRole === "COHOST" ? "Co-host" : "Guest"}.`, "success", "Guest Added");
+  };
+
+  const handleRemoveGuest = (emailToRemove) => {
+    setInvitedGuests(invitedGuests.filter((g) => g.email !== emailToRemove));
+  };
+
   /* ================= LOAD INITIAL DATA ================= */
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        setLoading(true);
+  const fetchData = useCallback(async () => {
+    try {
+      setLoading(true);
+      setLoadError("");
 
-        // 1. Fetch Class
-        const res = await API.get(`/classes/single/${id}`);
-        const cls = res.data;
+      // 1. Fetch Class
+      const res = await API.get(`/classes/single/${id}`);
+      const cls = res.data;
 
-        // Parse date and time from class or expiresAt in IST
-        let classDate = "";
-        let endTime = "11:30";
-        let startTime = "10:00";
+      // Parse date and time from class or expiresAt in IST
+      let classDate = "";
+      let endTime = "11:30";
+      let startTime = "10:00";
 
-        if (cls.classDate && cls.startTime && cls.endTime) {
-          classDate = cls.classDate;
-          startTime = cls.startTime;
-          endTime = cls.endTime;
-        } else if (cls.expiresAt) {
-          const expDate = new Date(cls.expiresAt);
-          classDate = expDate.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // "YYYY-MM-DD"
-          endTime = expDate.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
-
-          // estimate start time ~1.5 hours before end in IST
-          const startDate = new Date(expDate.getTime() - 90 * 60 * 1000);
-          startTime = startDate.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
-        } else {
-          const now = new Date();
-          classDate = now.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-        }
-
-        setForm({
-          className: cls.className || "",
-          subject: cls.subject || "",
-          branchId: cls.branch?._id || "",
-          meetLink: cls.meetLink || "",
-          classDate,
-          startTime,
-          endTime,
-          accessType: cls.accessType || "open",
-          classCode: cls.classCode || "",
+      if (cls.classDate && cls.startTime && cls.endTime) {
+        classDate = cls.classDate;
+        startTime = String(cls.startTime).slice(0, 5);
+        endTime = String(cls.endTime).slice(0, 5);
+      } else if (cls.expiresAt) {
+        const expDate = new Date(cls.expiresAt);
+        classDate = getISTDateKey(expDate);
+        endTime = expDate.toLocaleTimeString("en-GB", {
+          timeZone: "Asia/Kolkata",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
         });
 
-        if (cls.meetLink) {
-          setMeetMode("custom");
-        }
-
-        // 2. Fetch Branches
-        try {
-          const branchRes = await API.get("/branches/my");
-          setBranches(branchRes.data || []);
-        } catch (bErr) {
-          console.error("Could not load branches", bErr);
-        }
-
-        // 3. Fetch Google status
-        try {
-          const gRes = await API.get("/auth/google/status");
-          setGoogleConnected(Boolean(gRes.data?.connected));
-        } catch {}
-
-      } catch (err) {
-        console.error(err);
-        alert("Failed to load class data");
-      } finally {
-        setLoading(false);
+        // estimate start time ~1.5 hours before end in IST
+        const startDate = new Date(expDate.getTime() - 90 * 60 * 1000);
+        startTime = startDate.toLocaleTimeString("en-GB", {
+          timeZone: "Asia/Kolkata",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        });
+      } else {
+        classDate = getISTDateKey(new Date());
       }
-    };
 
+      setForm({
+        className: cls.className || "",
+        subject: cls.subject || "",
+        branchId: cls.branch?._id || "",
+        meetLink: cls.meetLink || "",
+        classDate,
+        startTime,
+        endTime,
+        accessType: cls.accessType || "open",
+        classCode: cls.classCode || "",
+      });
+
+      setAutoRecord(Boolean(cls.autoRecord));
+      setInvitedGuests(Array.isArray(cls.invitedGuests) ? cls.invitedGuests : []);
+
+      if (cls.meetMode === "auto" || cls.meetLink?.includes("meet.google.com")) {
+        setMeetMode("auto");
+      } else if (cls.meetLink) {
+        setMeetMode("custom");
+      }
+
+      // 2. Fetch Branches
+      try {
+        const branchRes = await API.get("/branches/my");
+        setBranches(branchRes.data || []);
+      } catch {
+        // Non-blocking fallback
+      }
+
+      // 3. Fetch Google status
+      try {
+        const gRes = await API.get("/auth/google/status");
+        setGoogleConnected(Boolean(gRes.data?.connected));
+      } catch { /* ignore */ }
+    } catch (err) {
+      const msg = extractApiErrorMessage(err, "Failed to load class data. Please refresh.");
+      setLoadError(msg);
+      showToast(msg, "error", "Load Error");
+    } finally {
+      setLoading(false);
+    }
+  }, [id, showToast]);
+
+  useEffect(() => {
     fetchData();
-  }, [id]);
+  }, [fetchData]);
 
   /* ================= QUICK HELPERS ================= */
   const setQuickDate = (type) => {
@@ -207,67 +170,34 @@ function EditClass() {
     if (type === "tomorrow") {
       d.setDate(d.getDate() + 1);
     }
-    const dateStr = d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    const dateStr = getISTDateKey(d);
     setForm((prev) => ({ ...prev, classDate: dateStr }));
   };
 
+  const currentDurationMins = calcDurationMins(form.startTime, form.endTime);
+
   const applyDuration = (mins) => {
-    if (!form.startTime) return;
-    const [hStr, mStr] = form.startTime.split(":");
-    const h = parseInt(hStr || "0", 10);
-    const m = parseInt(mStr || "0", 10);
-
-    let totalMins = h * 60 + m + mins;
-    let endH = Math.floor(totalMins / 60) % 24;
-    let endM = totalMins % 60;
-
-    // Align to 5-minute interval for select option compatibility
-    endM = Math.round(endM / 5) * 5;
-    if (endM >= 60) {
-      endM = 0;
-      endH = (endH + 1) % 24;
+    const endTimeStr = applyDurationToTime(form.startTime, mins);
+    if (endTimeStr) {
+      setForm((prev) => ({ ...prev, endTime: endTimeStr }));
     }
-
-    const endTimeStr = `${String(endH).padStart(2, "0")}:${String(endM).padStart(2, "0")}`;
-    setForm((prev) => ({ ...prev, endTime: endTimeStr }));
   };
 
   const extendTime = (mins) => {
-    if (!form.endTime) return;
-    const [hStr, mStr] = form.endTime.split(":");
-    const h = parseInt(hStr || "0", 10);
-    const m = parseInt(mStr || "0", 10);
-
-    let totalMins = h * 60 + m + mins;
-    let endH = Math.floor(totalMins / 60) % 24;
-    let endM = totalMins % 60;
-
-    endM = Math.round(endM / 5) * 5;
-    if (endM >= 60) {
-      endM = 0;
-      endH = (endH + 1) % 24;
+    const endTimeStr = applyDurationToTime(form.endTime, mins);
+    if (endTimeStr) {
+      setForm((prev) => ({ ...prev, endTime: endTimeStr }));
     }
-
-    const endTimeStr = `${String(endH).padStart(2, "0")}:${String(endM).padStart(2, "0")}`;
-    setForm((prev) => ({ ...prev, endTime: endTimeStr }));
   };
 
-  const currentDurationMins = (() => {
-    if (!form.startTime || !form.endTime) return 0;
-    const [sh, sm] = form.startTime.split(":").map(Number);
-    const [eh, em] = form.endTime.split(":").map(Number);
-    if (isNaN(sh) || isNaN(sm) || isNaN(eh) || isNaN(em)) return 0;
-    let startMins = sh * 60 + sm;
-    let endMins = eh * 60 + em;
-    if (endMins <= startMins) endMins += 24 * 60;
-    return endMins - startMins;
-  })();
-
-  const formatDateDisplay = (dateStr) => {
-    if (!dateStr) return "";
-    const [y, m, d] = dateStr.split("-").map(Number);
-    const dt = new Date(y, m - 1, d);
-    return dt.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  const handleStartTimeChange = (newStartTime) => {
+    const duration = currentDurationMins || 60;
+    const endTimeStr = applyDurationToTime(newStartTime, duration);
+    setForm((prev) => ({
+      ...prev,
+      startTime: newStartTime,
+      endTime: endTimeStr || prev.endTime,
+    }));
   };
 
   const handleCopyJoinLink = () => {
@@ -275,29 +205,36 @@ function EditClass() {
     const url = `${window.location.origin}/join/${form.classCode}`;
     navigator.clipboard.writeText(url);
     setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedLink(false), 2000);
   };
 
   /* ================= REGENERATE MEET ================= */
   const handleRegenerateMeet = async () => {
     if (!googleConnected) {
-      alert("Please connect your Google account from the profile dropdown in the top navbar first!");
+      showToast("Please connect your Google account from the profile dropdown in the top navbar first!", "warning", "Google Account");
       return;
     }
 
     try {
       setRegenerating(true);
-      const res = await API.put(`/classes/update/${id}`, {
-        ...form,
-        regenerateMeet: true
-      });
+      const res = await API.put(
+        `/classes/update/${id}`,
+        {
+          ...form,
+          autoRecord,
+          invitedGuests,
+          regenerateMeet: true,
+        },
+        { timeout: 60000 }
+      );
 
       if (res.data?.class?.meetLink) {
         setForm((prev) => ({ ...prev, meetLink: res.data.class.meetLink }));
-        alert("✅ Google Meet link successfully generated and attached!");
+        showToast("Google Meet link successfully generated and attached!", "success", "Meet Linked");
       }
     } catch (err) {
-      alert(err.response?.data?.message || err.message || "Failed to regenerate Meet link. Please try again.");
+      showToast(extractApiErrorMessage(err, "Failed to regenerate Meet link. Please try again."), "error");
     } finally {
       setRegenerating(false);
     }
@@ -311,23 +248,53 @@ function EditClass() {
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    const startDateTime = new Date(`${form.classDate}T${form.startTime}:00+05:30`);
-    const endDateTime = new Date(`${form.classDate}T${form.endTime}:00+05:30`);
-
-    if (startDateTime >= endDateTime) {
-      alert("⚠️ Class end time must be after the start time.");
-      return;
+    if (meetMode === "custom") {
+      const trimmed = form.meetLink.trim();
+      if (!trimmed) {
+        showToast("Please enter a custom meeting link or switch to Auto-generate.", "warning", "Missing Link");
+        return;
+      }
+      if (!isSafeHttpUrl(trimmed)) {
+        showToast("Please enter a valid http:// or https:// meeting URL.", "warning", "Invalid Link");
+        return;
+      }
     }
 
     if (submitting) return;
     setSubmitting(true);
 
     try {
-      await API.put(`/classes/update/${id}`, form);
-      alert("✅ Class updated successfully!");
-      navigate(form.branchId ? `/dashboard/${form.branchId}` : "/branches");
+      const res = await API.put(
+        `/classes/update/${id}`,
+        {
+          ...form,
+          meetMode,
+          meetLink: meetMode === "auto" ? "" : form.meetLink.trim(),
+          autoRecord,
+          invitedGuests,
+        },
+        { timeout: 60000 }
+      );
+
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+      if (res.data?.recordingWarning) {
+        showToast(res.data.recordingWarning, "warning", "Workspace Pro Required");
+        redirectTimerRef.current = setTimeout(() => {
+          navigate(form.branchId ? `/dashboard/${form.branchId}` : "/branches");
+        }, 2800);
+      } else if (autoRecord && !res.data?.class?.autoRecord) {
+        showToast("Class updated! Note: Recording cannot start without a Google Workspace Pro account.", "warning", "Workspace Pro Required");
+        redirectTimerRef.current = setTimeout(() => {
+          navigate(form.branchId ? `/dashboard/${form.branchId}` : "/branches");
+        }, 2800);
+      } else {
+        showToast("Class updated successfully!", "success", "Saved");
+        redirectTimerRef.current = setTimeout(() => {
+          navigate(form.branchId ? `/dashboard/${form.branchId}` : "/branches");
+        }, 900);
+      }
     } catch (err) {
-      alert(err.response?.data?.message || err.message || "Failed to update class. Please try again.");
+      showToast(extractApiErrorMessage(err, "Failed to update class. Please try again."), "error");
     } finally {
       setSubmitting(false);
     }
@@ -339,6 +306,43 @@ function EditClass() {
         <div className="flex flex-col items-center justify-center gap-3.5 p-10 text-[var(--subtext)] text-sm">
           <div className="w-8 h-8 border-3 border-[var(--border)] border-t-[var(--primary)] rounded-full animate-spin"></div>
           <p>Loading class details...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-[calc(100vh-64px)] bg-[var(--bg)] flex justify-center items-center p-5 sm:p-9">
+        <div
+          role="alert"
+          className="rounded-3xl border border-rose-500/25 bg-[var(--card)] p-8 text-center max-w-md w-full shadow-[var(--shadow-lg)]"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-400 flex items-center justify-center mx-auto mb-3">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <h2 className="text-base font-bold text-[var(--text)] mb-1">
+            Unable to load class
+          </h2>
+          <p className="text-xs sm:text-sm text-[var(--subtext)] mb-5">{loadError}</p>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate("/branches")}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--text)] text-xs sm:text-sm font-semibold cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Branches</span>
+            </button>
+            <button
+              type="button"
+              onClick={fetchData}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs sm:text-sm font-semibold cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Retry</span>
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -375,8 +379,9 @@ function EditClass() {
         <form onSubmit={handleSubmit}>
           {/* Class Name */}
           <div className="mb-4.5 flex flex-col gap-1.5">
-            <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Class Name</label>
+            <label htmlFor="edit-className" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Class Name</label>
             <input
+              id="edit-className"
               name="className"
               placeholder="Ex: React Hooks & State Management"
               value={form.className}
@@ -388,8 +393,9 @@ function EditClass() {
 
           {/* Subject */}
           <div className="mb-4.5 flex flex-col gap-1.5">
-            <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Subject</label>
+            <label htmlFor="edit-subject" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Subject</label>
             <input
+              id="edit-subject"
               name="subject"
               placeholder="Ex: Web Development"
               value={form.subject}
@@ -402,8 +408,9 @@ function EditClass() {
           {/* Branch Switcher (if multiple exist) */}
           {branches.length > 0 && (
             <div className="mb-4.5 flex flex-col gap-1.5">
-              <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Branch</label>
+              <label htmlFor="edit-branchId" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Branch</label>
               <select
+                id="edit-branchId"
                 name="branchId"
                 className="w-full py-2.5 px-3.5 border-[1.5px] border-[var(--border)] rounded-lg text-[13.5px] bg-[var(--bg)] text-[var(--text)] outline-none transition-all duration-200 focus:border-[var(--border-focus)] focus:bg-[var(--card)] focus:ring-2 focus:ring-[var(--primary-light)] cursor-pointer"
                 value={form.branchId}
@@ -421,7 +428,7 @@ function EditClass() {
           {/* Date of Class */}
           <div className="mb-4.5 flex flex-col gap-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Date of Class</label>
+              <label htmlFor="edit-classDate" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">Date of Class</label>
               <div className="flex gap-1.5">
                 <button
                   type="button"
@@ -441,6 +448,7 @@ function EditClass() {
             </div>
             <div className="relative flex flex-col gap-1">
               <input
+                id="edit-classDate"
                 type="date"
                 name="classDate"
                 className="w-full py-2.5 px-3.5 border-[1.5px] border-[var(--border)] rounded-lg text-[13.5px] font-semibold bg-[var(--bg)] text-[var(--text)] outline-none cursor-pointer transition-all duration-200 focus:border-[var(--border-focus)] focus:bg-[var(--card)] focus:ring-2 focus:ring-[var(--primary-light)]"
@@ -459,7 +467,7 @@ function EditClass() {
                 <TimePickerInput
                   label="Start Time"
                   value={form.startTime}
-                  onChange={(newTime) => setForm({ ...form, startTime: newTime })}
+                  onChange={handleStartTimeChange}
                 />
               </div>
 
@@ -558,8 +566,15 @@ function EditClass() {
                       form.accessType === "open" ? "!border-[var(--primary)] !bg-[var(--primary-light)] ring-1 ring-[var(--primary)]" : ""
                     }`}
                     onClick={() => setForm({ ...form, accessType: "open" })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setForm({ ...form, accessType: "open" });
+                      }
+                    }}
                     role="button"
                     tabIndex={0}
+                    aria-pressed={form.accessType === "open"}
                   >
                     <div className="flex items-center gap-2">
                       <span className="text-base shrink-0">🌐</span>
@@ -576,8 +591,15 @@ function EditClass() {
                       form.accessType === "restricted" ? "!border-[var(--primary)] !bg-[var(--primary-light)] ring-1 ring-[var(--primary)]" : ""
                     }`}
                     onClick={() => setForm({ ...form, accessType: "restricted" })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setForm({ ...form, accessType: "restricted" });
+                      }
+                    }}
                     role="button"
                     tabIndex={0}
+                    aria-pressed={form.accessType === "restricted"}
                   >
                     <div className="flex items-center gap-2">
                       <span className="text-base shrink-0">🔒</span>
@@ -615,17 +637,23 @@ function EditClass() {
                 </button>
               </div>
 
+              <div className="bg-[var(--primary-light)] border border-indigo-500/25 text-[var(--primary)] text-xs p-2.5 rounded-lg leading-relaxed">
+                <span className="font-bold">📅 Google Calendar & Meet:</span> Generates an open Google Meet link and attaches it to your Google Calendar for seamless one-click joining.
+              </div>
+
               {form.meetLink && (
                 <div className="flex items-center justify-between p-2.5 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-lg text-xs">
                   <span className="text-[var(--subtext)] truncate mr-2">Attached: <strong className="text-[var(--text)]">{form.meetLink}</strong></span>
-                  <a
-                    href={form.meetLink}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-[var(--primary)] font-semibold hover:underline shrink-0"
-                  >
-                    🚀 Test
-                  </a>
+                  {isSafeHttpUrl(form.meetLink) && (
+                    <a
+                      href={form.meetLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[var(--primary)] font-semibold hover:underline shrink-0"
+                    >
+                      🚀 Test
+                    </a>
+                  )}
                 </div>
               )}
             </div>
@@ -633,12 +661,12 @@ function EditClass() {
             /* CUSTOM MEET LINK MODE: Paste link input */
             <div className="mb-4.5 flex flex-col gap-1.5 animate-[fadeIn_0.2s_ease-out]">
               <div className="flex items-center justify-between">
-                <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">
+                <label htmlFor="edit-meetLink" className="text-[12.5px] font-bold text-[var(--text)] tracking-wide">
                   Paste Meeting Link <span className="text-red-500">*</span>
                 </label>
-                {form.meetLink && (
+                {isSafeHttpUrl(form.meetLink) && (
                   <a
-                    href={form.meetLink}
+                    href={form.meetLink.trim()}
                     target="_blank"
                     rel="noreferrer"
                     className="text-[11.5px] font-semibold text-[var(--primary)] hover:underline opacity-90 transition-opacity"
@@ -648,6 +676,7 @@ function EditClass() {
                 )}
               </div>
               <input
+                id="edit-meetLink"
                 name="meetLink"
                 placeholder="https://meet.google.com/xyz-abc-def or Zoom / Teams link"
                 value={form.meetLink}
@@ -661,6 +690,139 @@ function EditClass() {
               </p>
             </div>
           )}
+
+          {/* AUTO-RECORD (Workspace Pro) */}
+          {meetMode === "auto" && (
+            <div className={`mb-4.5 p-3.5 rounded-xl border transition-all ${
+              autoRecord
+                ? "border-amber-500/40 bg-amber-500/5"
+                : "border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--card-hover)]"
+            }`}>
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoRecord}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setAutoRecord(checked);
+                    if (checked) {
+                      showToast(
+                        "Google Workspace Pro or Education account required. Personal Google accounts (@gmail.com) cannot record meetings.",
+                        "warning",
+                        "Workspace Pro Required"
+                      );
+                    }
+                  }}
+                  className="mt-0.5 w-4 h-4 accent-amber-500 rounded cursor-pointer"
+                />
+                <div className="flex flex-col gap-1 w-full">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[12.5px] font-bold text-[var(--text)]">🎥 Auto-record Meeting</span>
+                    <span className="text-[10px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/20">
+                      Workspace Pro
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[var(--subtext)] leading-snug">
+                    Recording starts automatically and the Drive link will be saved once the meeting concludes.
+                  </span>
+                  {autoRecord && (
+                    <div className="mt-2 text-[11px] text-amber-400/90 bg-amber-500/10 border border-amber-500/20 rounded-lg p-2.5 flex items-start gap-1.5 leading-relaxed">
+                      <span className="shrink-0 text-xs mt-0.5">⚠️</span>
+                      <span>
+                        <strong>Note:</strong> Standard personal Google accounts cannot record meetings. If your account is not Workspace Pro, the class will be updated without recording.
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </label>
+            </div>
+          )}
+
+          {/* GUEST INVITATIONS (Calendar Invites & Co-hosts) */}
+          <div className="mb-4.5 flex flex-col gap-2">
+            <div className="flex items-center justify-between">
+              <label className="text-[12.5px] font-bold text-[var(--text)] tracking-wide flex items-center gap-1.5">
+                <span>👥 Invite People</span>
+                <span className="text-[11px] font-normal text-[var(--subtext)]">(Optional)</span>
+              </label>
+              {invitedGuests.length > 0 && (
+                <span className="text-[11px] font-semibold text-[var(--primary)]">
+                  {invitedGuests.length} invited
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                id="edit-guestEmail"
+                type="email"
+                aria-label="Guest email address"
+                placeholder="guest@example.com"
+                value={guestInput}
+                onChange={(e) => setGuestInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleAddGuest();
+                  }
+                }}
+                className="flex-1 py-2 px-3 border-[1.5px] border-[var(--border)] rounded-lg text-[13px] bg-[var(--bg)] text-[var(--text)] outline-none transition-all placeholder:text-[var(--text-muted)] focus:border-[var(--border-focus)] focus:bg-[var(--card)]"
+              />
+
+              <select
+                aria-label="Guest role"
+                value={guestRole}
+                onChange={(e) => setGuestRole(e.target.value)}
+                className="py-2 px-2.5 border-[1.5px] border-[var(--border)] rounded-lg text-[12px] font-semibold bg-[var(--bg)] text-[var(--text)] outline-none cursor-pointer focus:border-[var(--border-focus)]"
+              >
+                <option value="GUEST">Guest</option>
+                <option value="COHOST">Co-host</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={handleAddGuest}
+                className="py-2 px-3.5 bg-[var(--bg-secondary)] hover:bg-[var(--primary)] hover:text-white border border-[var(--border)] text-[var(--text)] rounded-lg text-xs font-bold transition-all cursor-pointer"
+              >
+                + Add
+              </button>
+            </div>
+
+            {/* Guest Chips */}
+            {invitedGuests.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {invitedGuests.map((g) => (
+                  <div
+                    key={g.email}
+                    className="inline-flex items-center gap-1.5 py-1 px-2.5 rounded-full bg-[var(--bg-secondary)] border border-[var(--border)] text-xs text-[var(--text)]"
+                  >
+                    <span className="font-medium">{g.email}</span>
+                    <span
+                      className={`text-[9px] uppercase font-bold px-1 rounded ${
+                        g.role === "COHOST"
+                          ? "bg-purple-500/15 text-purple-400 border border-purple-500/20"
+                          : "bg-blue-500/15 text-blue-400 border border-blue-500/20"
+                      }`}
+                    >
+                      {g.role}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${g.email}`}
+                      onClick={() => handleRemoveGuest(g.email)}
+                      className="ml-0.5 text-[var(--subtext)] hover:text-red-400 font-bold transition-colors cursor-pointer"
+                      title="Remove guest"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="text-[11px] text-[var(--subtext)] m-0 leading-tight">
+              Guests will receive a calendar invitation with the meeting link directly in their inbox.
+            </p>
+          </div>
 
           {/* BUTTONS */}
           <div className="flex flex-col-reverse sm:flex-row gap-3 mt-4">
@@ -681,6 +843,16 @@ function EditClass() {
           </div>
         </form>
       </div>
+
+      {toast && (
+        <Toast
+          key={toast.id}
+          message={toast.message}
+          type={toast.type}
+          title={toast.title}
+          onClose={() => setToast(null)}
+        />
+      )}
     </div>
   );
 }

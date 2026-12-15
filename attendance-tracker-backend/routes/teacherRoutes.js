@@ -3,10 +3,11 @@ import {
   registerTeacher,
   loginTeacher
 } from "../controllers/teacherController.js";
+import { authRateLimiter } from "../middleware/rateLimitMiddleware.js";
 
 const router = express.Router();
 
-router.post("/register", registerTeacher);
-router.post("/login", loginTeacher);
+router.post("/register", authRateLimiter, registerTeacher);
+router.post("/login", authRateLimiter, loginTeacher);
 
 export default router;

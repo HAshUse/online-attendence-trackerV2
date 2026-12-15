@@ -19,7 +19,8 @@ import {
 
 const router = express.Router();
 
-// create
+// create — support both POST /branches and POST /branches/create
+router.post("/", protect, createBranch);
 router.post("/create", protect, createBranch);
 
 // list teacher branches
@@ -31,6 +32,7 @@ router.put("/:id", protect, updateBranch);
 
 // delete
 router.delete("/delete/:id", protect, deleteBranch);
+router.delete("/:id", protect, deleteBranch);
 router.get("/:id", protect, getBranchById);
 
 export default router;
