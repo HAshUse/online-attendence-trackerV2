@@ -690,7 +690,9 @@ function ClassAttendance() {
                 Attendance Records ({filteredAttendance.length}{normalizedSearch ? ` / ${attendance.length}` : ""})
               </h3>
               <span className="text-xs text-[var(--subtext)] hidden md:inline">
-                • Exit telemetry synced via Google Meet
+                {attendance.some((a) => a.lastSyncedAt || a.leftAt || a.durationMins > 0)
+                  ? "• Exit telemetry synced via Google Meet"
+                  : "• Join times recorded via check-in form"}
               </span>
             </div>
 

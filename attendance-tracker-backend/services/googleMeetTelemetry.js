@@ -42,42 +42,65 @@ export const fetchConferenceRecordsForMeeting = async (teacher, meetLink) => {
   let records = [];
 
   try {
-    const spaceCache = new Map();
-    let pageToken = undefined;
+    // Prefer direct server-side filter by meeting code (works for custom & auto Meet links)
+    try {
+      const filteredRes = await meet.conferenceRecords.list({
+        filter: `space.meeting_code="${code}"`,
+        pageSize: 100,
+      });
+      const filtered = filteredRes.data?.conferenceRecords || [];
+      if (filtered.length > 0) {
+        records = filtered;
+      }
+    } catch (filterErr) {
+      const fStatus = filterErr?.status || filterErr?.code;
+      if (fStatus === 401 || fStatus === 403) throw filterErr;
+      // Fall back to paginated scan if filter syntax is unsupported
+    }
 
-    for (let page = 0; page < 5; page++) {
-      const res = await meet.conferenceRecords.list({ pageSize: 100, pageToken });
-      const allRecords = res.data?.conferenceRecords || [];
+    if (records.length === 0) {
+      const spaceCache = new Map();
+      let pageToken = undefined;
 
-      for (const r of allRecords) {
-        if (!r.space) continue;
-        let spaceCode = spaceCache.get(r.space);
+      for (let page = 0; page < 5; page++) {
+        const res = await meet.conferenceRecords.list({ pageSize: 100, pageToken });
+        const allRecords = res.data?.conferenceRecords || [];
 
-        if (spaceCode === undefined) {
-          try {
-            const s = await meet.spaces.get({ name: r.space });
-            spaceCode = (s.data?.meetingCode || "").toLowerCase().trim();
-            spaceCache.set(r.space, spaceCode);
-          } catch {
-            spaceCache.set(r.space, "");
+        for (const r of allRecords) {
+          if (!r.space) continue;
+          let spaceCode = spaceCache.get(r.space);
+
+          if (spaceCode === undefined) {
+            try {
+              const s = await meet.spaces.get({ name: r.space });
+              spaceCode = (s.data?.meetingCode || "").toLowerCase().trim();
+              spaceCache.set(r.space, spaceCode);
+            } catch (spaceErr) {
+              if (spaceErr?.status === 403 || spaceErr?.code === 403) throw spaceErr;
+              spaceCache.set(r.space, "");
+            }
+          }
+
+          if (spaceCode && spaceCode === code) {
+            records.push(r);
           }
         }
 
-        if (spaceCode && spaceCode === code) {
-          records.push(r);
-        }
+        pageToken = res.data?.nextPageToken;
+        if (!pageToken || records.length > 0) break;
       }
-
-      pageToken = res.data?.nextPageToken;
-      if (!pageToken || records.length > 0) break;
     }
   } catch (err) {
     const msg = `${err?.message || ""} ${err?.response?.data?.error || ""}`.toLowerCase();
     if (
       err?.status === 401 ||
       err?.code === 401 ||
+      err?.status === 403 ||
+      err?.code === 403 ||
       msg.includes("invalid_grant") ||
       msg.includes("invalid credentials") ||
+      msg.includes("insufficient") ||
+      msg.includes("permission") ||
       msg.includes("token")
     ) {
       throw err;

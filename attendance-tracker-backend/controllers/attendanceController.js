@@ -266,7 +266,8 @@ export const syncClassMeetTelemetry = async (req, res) => {
         .sort({ createdAt: -1 });
 
       return res.status(200).json({
-        message: "No Google Meet conference records found yet. Ensure the meeting has started.",
+        message:
+          "No Google Meet conference records found for this link yet. For custom Meet links, ensure the meeting was hosted by your connected Google account (reconnect Google if permissions were updated).",
         syncedCount: 0,
         recordingUrl: classDoc.recordingUrl || "",
         attendance: existingAtt,
